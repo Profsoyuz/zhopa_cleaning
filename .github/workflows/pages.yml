@@ -1,0 +1,43 @@
+name: Опубликовать игру
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Получить код
+        uses: actions/checkout@v4
+      - name: Установить Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Установить зависимости
+        run: npm ci
+      - name: Собрать игру
+        run: npm run build
+      - name: Подготовить GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: Загрузить сайт
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - name: Опубликовать сайт
+        id: deployment
+        uses: actions/deploy-pages@v4
