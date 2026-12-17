@@ -7,6 +7,7 @@ import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { палитры, type ModelConfig, type Палитра } from './models';
 import { наложитьГрязь, обновитьГрязь, type Грязь } from './dirtShader';
 import { восстановитьМаску, сохранитьМаскуМодели, сброситьМаскиМодели } from './cleaningStore';
@@ -464,9 +465,53 @@ function Управление({ root, настройки, onProgress, emitter }:
   return <>{root && <primitive object={root} key={настройки.модель.id} />}</>;
 }
 
+function ВступительныйОблёт({ готово, controlsRef }: { готово: boolean; controlsRef: React.RefObject<OrbitControlsImpl | null> }) {
+  const { camera, invalidate } = useThree();
+  const движение = useRef<{ начато: number; откуда: THREE.Spherical; куда: THREE.Spherical } | null>(null);
+  const ужеЗапущено = useRef(false);
+
+  useEffect(() => {
+    const controls = controlsRef.current;
+    if (!готово || ужеЗапущено.current || !controls) return;
+    ужеЗапущено.current = true;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+    const offset = camera.position.clone().sub(controls.target);
+    const откуда = new THREE.Spherical().setFromVector3(offset);
+    const куда = откуда.clone();
+    куда.radius = Math.min(controls.maxDistance, откуда.radius + 0.62);
+    куда.theta += 0.48;
+    куда.phi = THREE.MathUtils.clamp(куда.phi - 0.14, controls.minPolarAngle, controls.maxPolarAngle);
+    controls.enabled = false;
+    движение.current = { начато: performance.now(), откуда, куда };
+    invalidate();
+  }, [готово, camera, controlsRef, invalidate]);
+
+  useFrame(() => {
+    const анимация = движение.current;
+    const controls = controlsRef.current;
+    if (!анимация || !controls) return;
+    const t = THREE.MathUtils.clamp((performance.now() - анимация.начато) / 1050, 0, 1);
+    const ease = t * t * (3 - 2 * t);
+    const spherical = new THREE.Spherical(
+      THREE.MathUtils.lerp(анимация.откуда.radius, анимация.куда.radius, ease),
+      THREE.MathUtils.lerp(анимация.откуда.phi, анимация.куда.phi, ease),
+      THREE.MathUtils.lerp(анимация.откуда.theta, анимация.куда.theta, ease)
+    );
+    camera.position.copy(new THREE.Vector3().setFromSpherical(spherical).add(controls.target));
+    controls.update();
+    if (t >= 1) {
+      controls.enabled = true;
+      движение.current = null;
+    } else invalidate();
+  });
+  return null;
+}
+
 export function ModelScene(props: Props) {
   const [root, setRoot] = useState<THREE.Object3D | null>(null);
   const emitter = useRef<((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь) => void) | null>(null);
+  const controls = useRef<OrbitControlsImpl | null>(null);
   const modelReady = useMemo(() => (r: THREE.Object3D | null) => setRoot(r), []);
   const bg = палитры[props.палитра].фон;
   return <Canvas className="game-canvas" frameloop="demand" camera={{ position: [0, 0, 4.6], fov: 38, near: 0.1, far: 30 }} dpr={[1, 1.1]} gl={{ antialias: true, alpha: false }} onCreated={({ gl }) => { gl.outputColorSpace = THREE.SRGBColorSpace; gl.toneMapping = THREE.NoToneMapping; }}>
@@ -481,7 +526,8 @@ export function ModelScene(props: Props) {
       <Управление root={root} настройки={props} onProgress={props.onProgress} emitter={emitter} />
       <ЧастицыГрязи emitter={emitter} />
     </Suspense>
-    <OrbitControls makeDefault enablePan={false} minDistance={2.6} maxDistance={8} minPolarAngle={0.1} maxPolarAngle={Math.PI - 0.1} rotateSpeed={0.7} zoomSpeed={0.65} mouseButtons={{ LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }} />
+    <ВступительныйОблёт готово={!!root} controlsRef={controls} />
+    <OrbitControls ref={controls} makeDefault enablePan={false} minDistance={2.6} maxDistance={8} minPolarAngle={0.1} maxPolarAngle={Math.PI - 0.1} rotateSpeed={0.7} zoomSpeed={0.65} mouseButtons={{ LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }} />
     {props.эффекты && <EffectComposer multisampling={0}><Bloom intensity={0.22} luminanceThreshold={0.85} mipmapBlur /><Vignette eskil={false} offset={0.24} darkness={0.18} /></EffectComposer>}
   </Canvas>;
 }
