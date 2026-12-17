@@ -186,6 +186,14 @@ function ЗагрузитьМодель({ config, onReady }: { config: ModelConf
     let отменено = false;
     let загруженная: THREE.Object3D | null = null;
     const путь = config.url.slice(0, config.url.lastIndexOf('/') + 1);
+    const сЧистойТекстурой = (root: THREE.Object3D) => {
+      if (!config.cleanTexture) { готово(root); return; }
+      new THREE.TextureLoader().load(config.cleanTexture, (texture) => {
+        texture.colorSpace = THREE.SRGBColorSpace;
+        root.userData.cleanTexture = texture;
+        готово(root);
+      }, undefined, () => готово(root));
+    };
     const готово = (root: THREE.Object3D) => {
       if (отменено) { очиститьОбъект(root); return; }
       root.updateMatrixWorld(true);
@@ -225,14 +233,15 @@ function ЗагрузитьМодель({ config, onReady }: { config: ModelConf
         child.castShadow = true;
         child.receiveShadow = true;
         const mats = Array.isArray(child.material) ? child.material : [child.material];
-        const replaced = mats.map((mat) => наложитьГрязь(mat, 'слизь', mask));
+        const cleanTexture = root.userData.cleanTexture as THREE.Texture | undefined;
+        const replaced = mats.map((mat) => наложитьГрязь(mat, 'слизь', mask, cleanTexture));
         child.material = Array.isArray(child.material) ? replaced : replaced[0];
       });
       загруженная = root;
       onReady(root);
     };
     if (config.format === 'gltf') {
-      new GLTFLoader().load(config.url, (gltf) => готово(gltf.scene));
+      new GLTFLoader().load(config.url, (gltf) => сЧистойТекстурой(gltf.scene));
     } else if (config.format === 'obj') {
       const baseName = config.url.split('/').pop()!.replace(/\.obj$/i, '');
       const loader = new MTLLoader();
@@ -250,8 +259,8 @@ function ЗагрузитьМодель({ config, onReady }: { config: ModelConf
             textured.side = THREE.DoubleSide;
           }
         });
-        const obj = new OBJLoader(); obj.setMaterials(materials); obj.load(config.url, готово);
-      }, undefined, () => new OBJLoader().load(config.url, готово));
+        const obj = new OBJLoader(); obj.setMaterials(materials); obj.load(config.url, сЧистойТекстурой);
+      }, undefined, () => new OBJLoader().load(config.url, сЧистойТекстурой));
     } else {
       new FBXLoader().load(config.url, (root) => {
         if (config.texture) {
@@ -262,9 +271,9 @@ function ЗагрузитьМодель({ config, onReady }: { config: ModelConf
               const mats = Array.isArray(child.material) ? child.material : [child.material];
               mats.forEach((mat) => { if (mat instanceof THREE.MeshStandardMaterial) { mat.map = texture; mat.needsUpdate = true; } });
             });
-            готово(root);
-          }, undefined, () => готово(root));
-        } else готово(root);
+            сЧистойТекстурой(root);
+          }, undefined, () => сЧистойТекстурой(root));
+        } else сЧистойТекстурой(root);
       });
     }
     return () => { отменено = true; if (загруженная) очиститьОбъект(загруженная); onReady(null); };
@@ -281,6 +290,7 @@ function очиститьОбъект(root: THREE.Object3D) {
     const materials = Array.isArray(item.material) ? item.material : [item.material];
     materials.forEach((m) => { m.dispose(); Object.values(m).forEach((v) => { if (v instanceof THREE.Texture) v.dispose(); }); });
   });
+  (root.userData.cleanTexture as THREE.Texture | undefined)?.dispose();
 }
 
 function Управление({ root, настройки, onProgress, emitter }: { root: THREE.Object3D | null; настройки: Props; onProgress: Props['onProgress']; emitter: Излучатель }) {

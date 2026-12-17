@@ -2,12 +2,14 @@ import * as THREE from 'three';
 
 export type Грязь = 'слизь' | 'пыль';
 
-export function наложитьГрязь(material: THREE.Material, dirt: Грязь, cleanMask: THREE.Texture): THREE.Material {
+export function наложитьГрязь(material: THREE.Material, dirt: Грязь, cleanMask: THREE.Texture, cleanTexture?: THREE.Texture): THREE.Material {
   const copy = material.clone();
   const uniforms = {
     uDirtKind: { value: dirt === 'слизь' ? 0 : 1 },
     uStyle: { value: 1 },
-    uCleanMask: { value: cleanMask }
+    uCleanMask: { value: cleanMask },
+    uCleanTexture: { value: cleanTexture ?? null },
+    uHasCleanTexture: { value: cleanTexture ? 1 : 0 }
   };
   copy.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
@@ -19,6 +21,8 @@ varying vec3 vWorldPoint;
 uniform int uDirtKind;
 uniform float uStyle;
 uniform sampler2D uCleanMask;
+uniform sampler2D uCleanTexture;
+uniform int uHasCleanTexture;
 float dirtNoise(vec3 p) { return fract(sin(dot(p, vec3(12.9898,78.233,45.164))) * 43758.5453); }
 float smoothNoise(vec3 p) {
   vec3 cell = floor(p);
@@ -36,6 +40,13 @@ float dirtPattern = smoothNoise(vWorldPoint * (uDirtKind == 0 ? 5.5 : 8.0));
 float dirtMask = smoothstep(0.38, 0.72, dirtPattern) * (uDirtKind == 0 ? 0.62 : 0.5);
 float cleaned = texture2D(uCleanMask, vCleanUv).r;
 dirtMask *= (1.0 - cleaned);
+if (uHasCleanTexture == 1) {
+  dirtMask = 0.0;
+#ifdef USE_MAP
+  vec3 cleanColor = texture2D(uCleanTexture, vMapUv).rgb;
+  diffuseColor.rgb = mix(diffuseColor.rgb, cleanColor, cleaned);
+#endif
+}
 vec3 dirtTint = uDirtKind == 0 ? vec3(0.19, 0.28, 0.16) : vec3(0.47, 0.39, 0.29);
 diffuseColor.rgb = mix(diffuseColor.rgb, dirtTint, dirtMask);
 vec3 grayTone = vec3(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)));
@@ -43,7 +54,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(grayTone, diffuseColor.rgb, 1.12) *
 `);
     shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.22, dirtMask * (uDirtKind == 0 ? 1.0 : 0.0));');
   };
-  copy.customProgramCacheKey = () => `болотная-грязь-${dirt}`;
+  copy.customProgramCacheKey = () => `болотная-грязь-${dirt}-${cleanTexture ? 'с-текстурой-очистки' : 'обычная'}`;
   (copy as THREE.Material & { userData: Record<string, unknown> }).userData.cleanUniforms = uniforms;
   return copy;
 }
