@@ -6,11 +6,9 @@ const publicFile = (path: string) => `${import.meta.env.BASE_URL}${path.replace(
 // Новую вещь можно подключить конфигом: загрузчик сам центрирует и нормализует размеры.
 export const models: ModelConfig[] = [
   { id: 'camera', title: 'Старая камера', subtitle: 'Нашлась у самой кромки болота', format: 'obj', url: publicFile('/models/camera/camera_only.obj'), scale: 1.15, materialFile: 'camera_only.mtl', cleanTexture: publicFile('/models/camera/camera_Base_color_clean.jpg') },
-  { id: 'cattroller', title: 'Кот-пульт', subtitle: 'Кажется, он видел лучшие дни', format: 'obj', url: publicFile('/models/cattroller/controller_3.obj'), scale: 1.2 },
-  { id: 'delivery-box', title: 'Коробка с подарком', subtitle: 'Доставка из очень далёкого места', format: 'fbx', url: publicFile('/models/delivery-box/box.fbx'), scale: 1.1, texture: publicFile('/models/delivery-box/textures/Cozybox_Bear_01.png') },
-  { id: 'eevee', title: 'Мягкий друг', subtitle: 'Найден в зарослях и ждёт заботы', format: 'fbx', url: publicFile('/models/eevee/eevee.fbx'), scale: 1.05 },
-  { id: 'croissant', title: 'Румяный круассан', subtitle: 'Слоёное тесто, немного болотной пыли', format: 'gltf', url: publicFile('/models/croissant/croissant.gltf'), scale: 1.25 },
-  { id: 'donut', title: 'Пончик с глазурью', subtitle: 'Сладкую находку тоже нужно отмыть', format: 'gltf', url: publicFile('/models/donut/donut.gltf'), scale: 1.25 }
+  { id: 'cattroller', title: 'cattroller', subtitle: 'Кажется, он видел лучшие дни', format: 'obj', url: publicFile('/models/cattroller/controller_3.obj'), scale: 1.2 },
+  { id: 'delivery-box', title: 'Коробка из комнаты с коробками', subtitle: 'Доставка из очень далёкого места', format: 'fbx', url: publicFile('/models/delivery-box/box.fbx'), scale: 1.1, texture: publicFile('/models/delivery-box/textures/Cozybox_Bear_01.png') },
+  { id: 'eevee', title: 'Покемон', subtitle: 'Найден в зарослях и ждёт заботы', format: 'fbx', url: publicFile('/models/eevee/eevee.fbx'), scale: 1.05 }
 ];
 
 export type Палитра = 'тростник' | 'мята' | 'сумерки';
