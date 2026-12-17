@@ -520,7 +520,7 @@ function ВступительныйОблёт({ готово, завершено
     if (!готово || завершённыеМодели.current.has(модельId)) return;
     завершённыеМодели.current.add(модельId);
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    запуститьДвижение(0, 0, 0, 1450, 'завершение', модельId);
+    запуститьДвижение(0, 0, 0, 2400, 'завершение', модельId);
   }, [завершено, готово, модельId, controlsRef, invalidate, запуститьДвижение]);
 
   useFrame(() => {
@@ -533,9 +533,7 @@ function ВступительныйОблёт({ готово, завершено
       return;
     }
     const t = THREE.MathUtils.clamp((performance.now() - анимация.начато) / анимация.длительность, 0, 1);
-    const ease = анимация.тип === 'завершение'
-      ? 1 + 1.70158 * (t - 1) ** 3 + 1.70158 * (t - 1) ** 2
-      : t * t * (3 - 2 * t);
+    const ease = t * t * (3 - 2 * t);
     const spherical = new THREE.Spherical(
       THREE.MathUtils.lerp(анимация.откуда.radius, анимация.куда.radius, ease),
       THREE.MathUtils.lerp(анимация.откуда.phi, анимация.куда.phi, ease),
