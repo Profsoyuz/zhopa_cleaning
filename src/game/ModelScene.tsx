@@ -18,6 +18,13 @@ type Пробник = { point: THREE.Vector3; normal: THREE.Vector3; uv: THREE.V
 type Излучатель = { current: ((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь) => void) | null };
 
 function создатьUVОчистки(geometry: THREE.BufferGeometry) {
+  const sourceUv = geometry.getAttribute('uv');
+  if (sourceUv) {
+    // Используем UV-развёртку модели: она разделяет внешние и внутренние
+    // поверхности по отдельным островам и совпадает с координатами текстуры.
+    geometry.setAttribute('cleanUv', sourceUv.clone());
+    return;
+  }
   const positions = geometry.getAttribute('position');
   if (!positions) return;
   if (geometry.index) geometry.setIndex(null);
@@ -240,7 +247,14 @@ function ЗагрузитьМодель({ config, onReady }: { config: ModelConf
       root.position.copy(center).multiplyScalar(-fitScale);
       root.traverse((child) => {
         if (!(child instanceof THREE.Mesh)) return;
-        const geometry = child.geometry;
+        let geometry = child.geometry;
+        if (geometry.index) {
+          child.userData.cleanSourceGeometry = geometry;
+          child.geometry = geometry.toNonIndexed();
+          geometry = child.geometry;
+        }
+        if (config.id === 'camera') развернутьГраниНаружу(child.geometry);
+        создатьUVОчистки(child.geometry);
         if (!geometry.getAttribute('uv')) {
           const positions = geometry.getAttribute('position');
           const bounds = new THREE.Box3().setFromBufferAttribute(positions as THREE.BufferAttribute);
@@ -251,12 +265,6 @@ function ЗагрузитьМодель({ config, onReady }: { config: ModelConf
           }
           geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
         }
-        if (geometry.index) {
-          child.userData.cleanSourceGeometry = geometry;
-          child.geometry = geometry.toNonIndexed();
-        }
-        if (config.id === 'camera') развернутьГраниНаружу(child.geometry);
-        создатьUVОчистки(child.geometry);
         const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 512;
         const context = canvas.getContext('2d')!; context.fillStyle = '#000'; context.fillRect(0, 0, 512, 512);
         const meshIndex = root.userData.cleanMeshCount ?? 0;
