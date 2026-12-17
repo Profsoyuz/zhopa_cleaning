@@ -63,6 +63,33 @@ function получитьUVОчистки(hit: THREE.Intersection): THREE.Vector
     .addScaledVector(new THREE.Vector2().fromBufferAttribute(uv, face.c), bary.z);
 }
 
+function развернутьГраниНаружу(geometry: THREE.BufferGeometry) {
+  const positions = geometry.getAttribute('position');
+  if (!positions || positions.count % 3 !== 0) return;
+  let signedVolume = 0;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  for (let i = 0; i < positions.count; i += 3) {
+    a.fromBufferAttribute(positions, i);
+    b.fromBufferAttribute(positions, i + 1);
+    c.fromBufferAttribute(positions, i + 2);
+    signedVolume += a.dot(b.clone().cross(c)) / 6;
+  }
+  if (signedVolume >= 0) return;
+
+  for (const attribute of Object.values(geometry.attributes)) {
+    for (let i = 0; i < attribute.count; i += 3) {
+      for (let component = 0; component < attribute.itemSize; component++) {
+        const first = attribute.getComponent(i + 1, component);
+        attribute.setComponent(i + 1, component, attribute.getComponent(i + 2, component));
+        attribute.setComponent(i + 2, component, first);
+      }
+    }
+    attribute.needsUpdate = true;
+  }
+  const normals = geometry.getAttribute('normal');
+  if (normals) for (let i = 0; i < normals.count; i++) normals.setXYZ(i, -normals.getX(i), -normals.getY(i), -normals.getZ(i));
+}
+
 function ЧастицыГрязи({ emitter }: { emitter: Излучатель }) {
   const { invalidate } = useThree();
   const points = useRef<THREE.Points>(null);
@@ -221,6 +248,7 @@ function ЗагрузитьМодель({ config, onReady }: { config: ModelConf
           child.userData.cleanSourceGeometry = geometry;
           child.geometry = geometry.toNonIndexed();
         }
+        if (config.id === 'camera') развернутьГраниНаружу(child.geometry);
         создатьUVОчистки(child.geometry);
         const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 512;
         const context = canvas.getContext('2d')!; context.fillStyle = '#000'; context.fillRect(0, 0, 512, 512);
