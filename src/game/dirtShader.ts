@@ -52,7 +52,7 @@ if (uHasCleanTexture == 1) {
 vec3 dirtTint = uDirtKind == 0 ? vec3(0.19, 0.28, 0.16) : vec3(0.47, 0.39, 0.29);
 diffuseColor.rgb = mix(diffuseColor.rgb, dirtTint, dirtMask);
 vec3 grayTone = vec3(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)));
-diffuseColor.rgb = mix(diffuseColor.rgb, mix(grayTone, diffuseColor.rgb, 1.12) * vec3(1.025, 1.015, 0.98), uStyle * 0.22);
+diffuseColor.rgb = mix(diffuseColor.rgb, mix(grayTone, diffuseColor.rgb, 1.3) * vec3(1.06, 1.025, 0.94), uStyle * 0.6);
 `);
     shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.22, dirtMask * (uDirtKind == 0 ? 1.0 : 0.0));');
   };

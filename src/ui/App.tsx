@@ -23,7 +23,7 @@ function КурсорКисти({ radius }: { radius: number }) {
 export default function App() {
   const [modelIndex, setModelIndex] = useState(0);
   const [dirt, setDirt] = useState<Грязь>('слизь');
-  const [radius, setRadius] = useState(0.2);
+  const [radius, setRadius] = useState(0.15);
   const [palette, setPalette] = useState<Палитра>('тростник');
   const [styled, setStyled] = useState(true);
   const [effects, setEffects] = useState(true);

@@ -485,9 +485,16 @@ function ВступительныйОблёт({ готово, завершено
     const offset = camera.position.clone().sub(controls.target);
     const from = new THREE.Spherical().setFromVector3(offset);
     const to = from.clone();
-    to.radius = Math.min(controls.maxDistance - 0.05, from.radius + distance);
-    to.theta += turn;
-    to.phi = THREE.MathUtils.clamp(to.phi + tilt, controls.minPolarAngle, controls.maxPolarAngle);
+    if (type === 'завершение') {
+      // Финал всегда приходит к одному ракурсу и масштабу, независимо от действий игрока.
+      to.radius = 5.75;
+      to.theta = 0.55;
+      to.phi = 1.24;
+    } else {
+      to.radius = Math.min(controls.maxDistance - 0.05, from.radius + distance);
+      to.theta += turn;
+      to.phi = THREE.MathUtils.clamp(to.phi + tilt, controls.minPolarAngle, controls.maxPolarAngle);
+    }
     controls.enabled = false;
     движение.current = { начато: performance.now(), откуда: from, куда: to, длительность: duration, тип: type, модельId: owner };
     invalidate();
@@ -497,7 +504,7 @@ function ВступительныйОблёт({ готово, завершено
     if (!готово || ужеЗапущено.current) return;
     ужеЗапущено.current = true;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    запуститьДвижение(0.92, 0.62, -0.18, 1100, 'вступление', модельId);
+    запуститьДвижение(1.12, 0.82, -0.2, 1150, 'вступление', модельId);
   }, [готово, модельId, запуститьДвижение]);
 
   useEffect(() => {
@@ -513,7 +520,7 @@ function ВступительныйОблёт({ готово, завершено
     if (!готово || завершённыеМодели.current.has(модельId)) return;
     завершённыеМодели.current.add(модельId);
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    запуститьДвижение(0.95, 0.82, -0.04, 1350, 'завершение', модельId);
+    запуститьДвижение(0, 0, 0, 1450, 'завершение', модельId);
   }, [завершено, готово, модельId, controlsRef, invalidate, запуститьДвижение]);
 
   useFrame(() => {
@@ -552,11 +559,11 @@ export function ModelScene(props: Props) {
   const bg = палитры[props.палитра].фон;
   return <Canvas className="game-canvas" frameloop="demand" camera={{ position: [0, 0, 4.6], fov: 38, near: 0.1, far: 30 }} dpr={[1, 1.1]} gl={{ antialias: true, alpha: false }} onCreated={({ gl }) => { gl.outputColorSpace = THREE.SRGBColorSpace; gl.toneMapping = THREE.NoToneMapping; }}>
     <color attach="background" args={[bg]} />
-    <ambientLight intensity={0.78} color="#fff2df" />
-    <hemisphereLight color="#fff4df" groundColor="#b79a78" intensity={0.72} />
-    <directionalLight position={[3, 5, 4]} intensity={1.35} color="#fff0d1" />
-    <directionalLight position={[0, -3, 4]} intensity={0.8} color="#ffd3a0" />
-    <directionalLight position={[-4, 1, -2]} intensity={0.45} color="#a4b9a0" />
+    <ambientLight intensity={props.эффекты ? 0.95 : 0.42} color="#fff2df" />
+    <hemisphereLight color="#fff4df" groundColor="#b79a78" intensity={props.эффекты ? 0.9 : 0.28} />
+    <directionalLight position={[3, 5, 4]} intensity={props.эффекты ? 1.75 : 0.75} color="#fff0d1" />
+    <directionalLight position={[0, -3, 4]} intensity={props.эффекты ? 1.25 : 0.12} color="#ffd3a0" />
+    <directionalLight position={[-4, 1, -2]} intensity={props.эффекты ? 0.72 : 0.2} color="#a4b9a0" />
     <Suspense fallback={null}>
       <ЗагрузитьМодель config={props.модель} onReady={modelReady} />
       <Управление root={root} настройки={props} onProgress={props.onProgress} emitter={emitter} />
