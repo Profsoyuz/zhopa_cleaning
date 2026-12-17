@@ -9,11 +9,59 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { палитры, type ModelConfig, type Палитра } from './models';
 import { наложитьГрязь, обновитьГрязь, type Грязь } from './dirtShader';
+import { восстановитьМаску, сохранитьМаскуМодели, сброситьМаскиМодели } from './cleaningStore';
 
 type Настройки = { модель: ModelConfig; грязь: Грязь; радиус: number; палитра: Палитра; стилизация: boolean; эффекты: boolean; сброс: number; завершено: boolean };
 type Props = Настройки & { onProgress: (value: number) => void };
-type Пробник = { point: THREE.Vector3; normal: THREE.Vector3; cleaned: boolean };
+type Пробник = { point: THREE.Vector3; normal: THREE.Vector3; uv: THREE.Vector2; meshIndex: number; cleaned: boolean };
 type Излучатель = { current: ((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь) => void) | null };
+
+function создатьUVОчистки(geometry: THREE.BufferGeometry) {
+  const positions = geometry.getAttribute('position');
+  if (!positions) return;
+  if (geometry.index) geometry.setIndex(null);
+  geometry.computeBoundingBox();
+  const box = geometry.boundingBox!;
+  const size = box.getSize(new THREE.Vector3());
+  const uv = new Float32Array(positions.count * 2);
+  for (let i = 0; i + 2 < positions.count; i += 3) {
+    const a = new THREE.Vector3().fromBufferAttribute(positions, i);
+    const b = new THREE.Vector3().fromBufferAttribute(positions, i + 1);
+    const c = new THREE.Vector3().fromBufferAttribute(positions, i + 2);
+    const normal = b.clone().sub(a).cross(c.clone().sub(a));
+    const axis = Math.abs(normal.x) >= Math.abs(normal.y) && Math.abs(normal.x) >= Math.abs(normal.z) ? 0 : Math.abs(normal.y) >= Math.abs(normal.z) ? 1 : 2;
+    const positive = normal.getComponent(axis) >= 0;
+    const column = axis === 0 ? (positive ? 0 : 1) : axis === 1 ? (positive ? 2 : 0) : (positive ? 1 : 2);
+    const row = axis === 0 ? (positive ? 0 : 1) : axis === 1 ? (positive ? 0 : 1) : (positive ? 1 : 0);
+    for (let corner = 0; corner < 3; corner++) {
+      const point = corner === 0 ? a : corner === 1 ? b : c;
+      const u = axis === 0 ? (point.z - box.min.z) / Math.max(size.z, 1e-6) : axis === 1 ? (point.x - box.min.x) / Math.max(size.x, 1e-6) : (point.x - box.min.x) / Math.max(size.x, 1e-6);
+      const v = axis === 1 ? (point.z - box.min.z) / Math.max(size.z, 1e-6) : (point.y - box.min.y) / Math.max(size.y, 1e-6);
+      const offset = (i + corner) * 2;
+      uv[offset] = (column + 0.035 + u * 0.93) / 3;
+      uv[offset + 1] = (row + 0.035 + v * 0.93) / 2;
+    }
+  }
+  geometry.setAttribute('cleanUv', new THREE.BufferAttribute(uv, 2));
+}
+
+function получитьUVОчистки(hit: THREE.Intersection): THREE.Vector2 | null {
+  if (!hit.face || !(hit.object instanceof THREE.Mesh)) return null;
+  const geometry = hit.object.geometry;
+  const uv = geometry.getAttribute('cleanUv');
+  const position = geometry.getAttribute('position');
+  if (!uv || !position) return null;
+  const face = hit.face;
+  const localPoint = hit.object.worldToLocal(hit.point.clone());
+  const a = new THREE.Vector3().fromBufferAttribute(position, face.a);
+  const b = new THREE.Vector3().fromBufferAttribute(position, face.b);
+  const c = new THREE.Vector3().fromBufferAttribute(position, face.c);
+  const bary = new THREE.Vector3();
+  THREE.Triangle.getBarycoord(localPoint, a, b, c, bary);
+  return new THREE.Vector2().fromBufferAttribute(uv, face.a).multiplyScalar(bary.x)
+    .addScaledVector(new THREE.Vector2().fromBufferAttribute(uv, face.b), bary.y)
+    .addScaledVector(new THREE.Vector2().fromBufferAttribute(uv, face.c), bary.z);
+}
 
 function ЧастицыГрязи({ emitter }: { emitter: Излучатель }) {
   const { invalidate } = useThree();
@@ -93,35 +141,42 @@ function ЧастицыГрязи({ emitter }: { emitter: Излучатель }
   return <points ref={points} geometry={geometry} material={material} frustumCulled={false} />;
 }
 
-function создатьПробники(root: THREE.Object3D, count = 1200): Пробник[] {
+function создатьПробники(root: THREE.Object3D, modelId: string, count = 1200): Пробник[] {
   root.updateMatrixWorld(true);
-  const triangles: { a: THREE.Vector3; b: THREE.Vector3; c: THREE.Vector3; area: number; end: number }[] = [];
+  const triangles: { a: THREE.Vector3; b: THREE.Vector3; c: THREE.Vector3; uvA: THREE.Vector2; uvB: THREE.Vector2; uvC: THREE.Vector2; normal: THREE.Vector3; meshIndex: number; area: number; end: number }[] = [];
   let totalArea = 0;
   root.traverse((item) => {
     if (!(item instanceof THREE.Mesh) || !item.visible) return;
     const position = item.geometry.getAttribute('position');
+    const uv = item.geometry.getAttribute('cleanUv');
     const index = item.geometry.index;
-    if (!position) return;
+    if (!position || !uv) return;
+    const meshIndex = item.userData.cleanMeshIndex as number;
     const vertex = (i: number) => new THREE.Vector3().fromBufferAttribute(position, i).applyMatrix4(item.matrixWorld);
+    const texcoord = (i: number) => new THREE.Vector2().fromBufferAttribute(uv, i);
     const n = index ? index.count : position.count;
     for (let i = 0; i + 2 < n; i += 3) {
-      const a = vertex(index ? index.getX(i) : i), b = vertex(index ? index.getX(i + 1) : i + 1), c = vertex(index ? index.getX(i + 2) : i + 2);
-      const area = b.clone().sub(a).cross(c.clone().sub(a)).length() * 0.5;
-      if (area > 1e-8) { totalArea += area; triangles.push({ a, b, c, area, end: totalArea }); }
+      const ia = index ? index.getX(i) : i, ib = index ? index.getX(i + 1) : i + 1, ic = index ? index.getX(i + 2) : i + 2;
+      const a = vertex(ia), b = vertex(ib), c = vertex(ic);
+      const cross = b.clone().sub(a).cross(c.clone().sub(a));
+      const area = cross.length() * 0.5;
+      if (area > 1e-8) { totalArea += area; triangles.push({ a, b, c, uvA: texcoord(ia), uvB: texcoord(ib), uvC: texcoord(ic), normal: cross.normalize(), meshIndex, area, end: totalArea }); }
     }
   });
   if (!triangles.length) return [];
+  let seed = [...modelId].reduce((value, char) => Math.imul(value ^ char.charCodeAt(0), 16777619), 2166136261) >>> 0;
+  const random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
   const samples: Пробник[] = [];
   for (let i = 0; i < count; i++) {
-    const target = Math.random() * totalArea;
+    const target = random() * totalArea;
     let low = 0, high = triangles.length - 1;
     while (low < high) { const mid = (low + high) >> 1; if (triangles[mid].end < target) low = mid + 1; else high = mid; }
     const cursor = low;
     const tri = triangles[cursor];
-    const r = Math.sqrt(Math.random()), s = Math.random();
+    const r = Math.sqrt(random()), s = random();
     const point = tri.a.clone().multiplyScalar(1 - r).addScaledVector(tri.b, r * (1 - s)).addScaledVector(tri.c, r * s);
-    const normal = tri.b.clone().sub(tri.a).cross(tri.c.clone().sub(tri.a)).normalize();
-    samples.push({ point, normal, cleaned: false });
+    const uv = tri.uvA.clone().multiplyScalar(1 - r).addScaledVector(tri.uvB, r * (1 - s)).addScaledVector(tri.uvC, r * s);
+    samples.push({ point, normal: tri.normal, uv, meshIndex: tri.meshIndex, cleaned: false });
   }
   return samples;
 }
@@ -154,9 +209,17 @@ function ЗагрузитьМодель({ config, onReady }: { config: ModelConf
           }
           geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
         }
-        geometry.setAttribute('cleanUv', geometry.getAttribute('uv'));
+        if (geometry.index) {
+          child.userData.cleanSourceGeometry = geometry;
+          child.geometry = geometry.toNonIndexed();
+        }
+        создатьUVОчистки(child.geometry);
         const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 512;
         const context = canvas.getContext('2d')!; context.fillStyle = '#000'; context.fillRect(0, 0, 512, 512);
+        const meshIndex = root.userData.cleanMeshCount ?? 0;
+        root.userData.cleanMeshCount = meshIndex + 1;
+        child.userData.cleanMeshIndex = meshIndex;
+        восстановитьМаску(config.id, meshIndex, canvas);
         const mask = new THREE.CanvasTexture(canvas); mask.colorSpace = THREE.NoColorSpace; mask.generateMipmaps = false; mask.minFilter = THREE.LinearFilter; mask.magFilter = THREE.LinearFilter;
         child.userData.cleanCanvas = canvas; child.userData.cleanContext = context; child.userData.cleanMask = mask;
         child.castShadow = true;
@@ -204,7 +267,7 @@ function ЗагрузитьМодель({ config, onReady }: { config: ModelConf
         } else готово(root);
       });
     }
-    return () => { отменено = true; onReady(null); if (загруженная) очиститьОбъект(загруженная); };
+    return () => { отменено = true; if (загруженная) очиститьОбъект(загруженная); onReady(null); };
   }, [config, onReady]);
   return null;
 }
@@ -213,6 +276,7 @@ function очиститьОбъект(root: THREE.Object3D) {
   root.traverse((item) => {
     if (!(item instanceof THREE.Mesh)) return;
     item.geometry.dispose();
+    (item.userData.cleanSourceGeometry as THREE.BufferGeometry | undefined)?.dispose();
     (item.userData.cleanMask as THREE.Texture | undefined)?.dispose();
     const materials = Array.isArray(item.material) ? item.material : [item.material];
     materials.forEach((m) => { m.dispose(); Object.values(m).forEach((v) => { if (v instanceof THREE.Texture) v.dispose(); }); });
@@ -236,10 +300,28 @@ function Управление({ root, настройки, onProgress, emitter }:
     const newMats: THREE.Material[] = [];
     root.traverse((item) => { if (item instanceof THREE.Mesh) { const ms = Array.isArray(item.material) ? item.material : [item.material]; newMats.push(...ms); } });
     mats.current = newMats;
-    probes.current = создатьПробники(root);
-    cleanedCount.current = 0;
+    probes.current = создатьПробники(root, настройки.модель.id);
+    const meshes = new Map<number, THREE.Mesh>();
+    const pixelsByMesh = new Map<number, Uint8ClampedArray>();
+    root.traverse((item) => { if (item instanceof THREE.Mesh) meshes.set(item.userData.cleanMeshIndex as number, item); });
+    probes.current.forEach((probe) => {
+      const mesh = meshes.get(probe.meshIndex);
+      if (!mesh) return;
+      let pixels = pixelsByMesh.get(probe.meshIndex);
+      if (!pixels) {
+        const canvas = mesh.userData.cleanCanvas as HTMLCanvasElement;
+        pixels = (mesh.userData.cleanContext as CanvasRenderingContext2D).getImageData(0, 0, canvas.width, canvas.height).data;
+        pixelsByMesh.set(probe.meshIndex, pixels);
+      }
+      const canvas = mesh.userData.cleanCanvas as HTMLCanvasElement;
+      const x = Math.max(0, Math.min(canvas.width - 1, Math.floor(probe.uv.x * canvas.width)));
+      const y = Math.max(0, Math.min(canvas.height - 1, Math.floor((1 - probe.uv.y) * canvas.height)));
+      probe.cleaned = pixels[(y * canvas.width + x) * 4] > 127;
+    });
+    cleanedCount.current = probes.current.filter((probe) => probe.cleaned).length;
     обновитьГрязь(newMats, настройки.грязь, настройки.стилизация);
-    latest.current.onProgress(0);
+    const restoredProgress = probes.current.length ? Math.min(95, Math.round(cleanedCount.current / probes.current.length * 100)) : 0;
+    latest.current.onProgress(restoredProgress);
     return () => { mats.current = []; };
   }, [root, настройки.модель.id]);
 
@@ -256,6 +338,7 @@ function Управление({ root, настройки, onProgress, emitter }:
         const canvas = item.userData.cleanCanvas as HTMLCanvasElement | undefined;
         if (context && canvas) { context.fillStyle = '#000'; context.fillRect(0, 0, canvas.width, canvas.height); (item.userData.cleanMask as THREE.Texture).needsUpdate = true; }
       });
+      сброситьМаскиМодели(настройки.модель.id);
       probes.current.forEach((probe) => { probe.cleaned = false; });
       cleanedCount.current = 0;
       обновитьГрязь(mats.current, настройки.грязь, настройки.стилизация);
@@ -270,6 +353,8 @@ function Управление({ root, настройки, onProgress, emitter }:
     let active = false;
     let lastProgressUpdate = 0;
     let lastParticleTime = 0;
+    const touchedMeshes = new Set<THREE.Object3D>();
+    let strokeModelId = latest.current.модель.id;
     const paint = (mesh: THREE.Object3D, uv: THREE.Vector2, radius: number) => {
       const data = mesh.userData;
       const context = data.cleanContext as CanvasRenderingContext2D | undefined;
@@ -277,9 +362,11 @@ function Управление({ root, настройки, onProgress, emitter }:
       if (!context || !canvas) return;
       const px = uv.x * canvas.width, py = (1 - uv.y) * canvas.height;
       const brushRadius = Math.max(5, (radius / 2.25) * 0.58 * canvas.width);
-      const gradient = context.createRadialGradient(px, py, 0, px, py, brushRadius);
+      const radiusX = Math.max(2, brushRadius / 3), radiusY = Math.max(2, brushRadius / 2);
+      context.save(); context.translate(px, py); context.scale(radiusX, radiusY);
+      const gradient = context.createRadialGradient(0, 0, 0, 0, 0, 1);
       gradient.addColorStop(0, 'rgba(255,255,255,1)'); gradient.addColorStop(0.72, 'rgba(255,255,255,0.92)'); gradient.addColorStop(1, 'rgba(255,255,255,0)');
-      context.fillStyle = gradient; context.beginPath(); context.arc(px, py, brushRadius, 0, Math.PI * 2); context.fill();
+      context.fillStyle = gradient; context.beginPath(); context.arc(0, 0, 1, 0, Math.PI * 2); context.fill(); context.restore();
     };
     const dab = (event: PointerEvent) => {
       if (!root || latest.current.завершено) return;
@@ -287,22 +374,25 @@ function Управление({ root, настройки, onProgress, emitter }:
       mouse.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
       raycaster.setFromCamera(mouse, camera);
       const hit = raycaster.intersectObject(root, true)[0];
-      if (!hit || !hit.face || !hit.uv) { lastDab.current = null; lastUv.current = null; lastMesh.current = null; return; }
+      const cleanUv = hit ? получитьUVОчистки(hit) : null;
+      if (!hit || !hit.face || !cleanUv) { lastDab.current = null; lastUv.current = null; lastMesh.current = null; return; }
       const worldPoint = hit.point.clone();
+      touchedMeshes.add(hit.object);
       const worldNormal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
       const now = performance.now();
       if (now - lastParticleTime > 48) { emitter.current?.(worldPoint, worldNormal, latest.current.грязь); lastParticleTime = now; }
       const radius = latest.current.радиус;
       const previous = lastDab.current;
-      const previousUv = lastMesh.current === hit.object ? lastUv.current : null;
+      const sameChart = lastUv.current && Math.floor(lastUv.current.x * 3) === Math.floor(cleanUv.x * 3) && Math.floor(lastUv.current.y * 2) === Math.floor(cleanUv.y * 2);
+      const previousUv = lastMesh.current === hit.object && sameChart ? lastUv.current : null;
       const distance = previous ? previous.distanceTo(worldPoint) : 0;
-      const steps = Math.max(1, Math.ceil(distance / (radius * 0.32)));
+      const steps = previousUv ? Math.max(1, Math.ceil(distance / (radius * 0.32))) : 1;
       for (let i = 1; i <= steps; i++) {
         const point = previous ? previous.clone().lerp(worldPoint, i / steps) : worldPoint.clone();
-        const uv = previousUv ? previousUv.clone().lerp(hit.uv, i / steps) : hit.uv.clone();
+        const uv = previousUv ? previousUv.clone().lerp(cleanUv, i / steps) : cleanUv.clone();
         paint(hit.object, uv, radius);
         for (const probe of probes.current) {
-          if (!probe.cleaned && probe.point.distanceToSquared(point) <= radius * radius && probe.normal.dot(worldNormal) > 0.3) {
+          if (!probe.cleaned && probe.meshIndex === (hit.object.userData.cleanMeshIndex as number) && probe.point.distanceToSquared(point) <= radius * radius && probe.normal.dot(worldNormal) > 0.3) {
             probe.cleaned = true;
             cleanedCount.current++;
           }
@@ -311,7 +401,7 @@ function Управление({ root, настройки, onProgress, emitter }:
       (hit.object.userData.cleanMask as THREE.Texture).needsUpdate = true;
       invalidate();
       lastDab.current = worldPoint;
-      lastUv.current = hit.uv.clone();
+      lastUv.current = cleanUv.clone();
       lastMesh.current = hit.object;
       const progress = probes.current.length ? Math.min(95, Math.round(cleanedCount.current / probes.current.length * 100)) : 0;
       if (now - lastProgressUpdate > 90 || progress >= 93) {
@@ -319,9 +409,13 @@ function Управление({ root, настройки, onProgress, emitter }:
         latest.current.onProgress(progress);
       }
     };
-    const down = (event: PointerEvent) => { if (event.button === 0) { active = true; lastDab.current = null; lastUv.current = null; lastMesh.current = null; dab(event); element.setPointerCapture?.(event.pointerId); } };
+    const down = (event: PointerEvent) => { if (event.button === 0) { active = true; strokeModelId = latest.current.модель.id; touchedMeshes.clear(); lastDab.current = null; lastUv.current = null; lastMesh.current = null; dab(event); element.setPointerCapture?.(event.pointerId); } };
     const move = (event: PointerEvent) => { if (active && (event.buttons & 1) !== 0) dab(event); };
-    const up = () => { active = false; lastDab.current = null; lastUv.current = null; lastMesh.current = null; };
+    const up = () => {
+      if (active) touchedMeshes.forEach((mesh) => сохранитьМаскуМодели(strokeModelId, mesh));
+      touchedMeshes.clear();
+      active = false; lastDab.current = null; lastUv.current = null; lastMesh.current = null;
+    };
     const context = (event: Event) => event.preventDefault();
     element.addEventListener('pointerdown', down); element.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up); element.addEventListener('contextmenu', context);

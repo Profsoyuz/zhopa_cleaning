@@ -30,11 +30,16 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reset, setReset] = useState(0);
   const [progress, setProgress] = useState(0);
-  const onProgress = useCallback((value: number) => setProgress((old) => Math.max(old, value >= 95 ? 95 : value)), []);
+  const progressByModel = useRef<Record<string, number>>({});
   const model = models[modelIndex];
+  const onProgress = useCallback((value: number) => {
+    const cleaned = Math.max(0, Math.min(95, value));
+    progressByModel.current[model.id] = cleaned;
+    setProgress(cleaned);
+  }, [model.id]);
   const settings = useMemo(() => ({ модель: model, грязь: dirt, радиус: radius, палитра: palette, стилизация: styled, эффекты: effects, сброс: reset, завершено: progress >= 95 }), [model, dirt, radius, palette, styled, effects, reset, progress]);
 
-  const changeModel = (index: number) => { setModelIndex(index); setProgress(0); setReset((v) => v + 1); };
+  const changeModel = (index: number) => { setProgress(progressByModel.current[models[index].id] ?? 0); setModelIndex(index); };
   const resetDirt = () => { setProgress(0); setReset((v) => v + 1); };
   const complete = progress >= 95;
 
@@ -57,7 +62,7 @@ export default function App() {
     </nav>
 
     <aside className={`settings-card ${settingsOpen ? 'open' : ''}`}>
-      <button className="settings-head" onClick={() => setSettingsOpen((v) => !v)}><span><b>Настройки ухода</b><small>Подстройте мастерскую</small></span><span className="chevron">⌄</span></button>
+      <button className="settings-head" onClick={() => setSettingsOpen((v) => !v)}><span><b>Настройки</b></span><span className="chevron">⌄</span></button>
       {settingsOpen && <div className="settings-body">
         <label className="control-label">Настроение мастерской</label>
         <div className="palette-row">{(['тростник', 'мята', 'сумерки'] as Палитра[]).map((p) => <button key={p} className={`palette-choice ${palette === p ? 'selected' : ''}`} onClick={() => setPalette(p)}><i style={{ background: палитры[p].акцент }} />{p}</button>)}</div>
@@ -73,10 +78,10 @@ export default function App() {
 
     <div className="gesture-hint"><span className="mouse-glyph">⌖</span><span><b>ПРАВАЯ КНОПКА</b> вращать <i>·</i> <b>ЛЕВАЯ</b> оттирать</span></div>
 
-    <section className={`care-card ${complete ? 'finished' : ''}`} aria-live="polite">
-      <div className="care-top"><span className="care-icon">{complete ? '✦' : '◌'}</span><div className="care-copy"><b>{complete ? 'Чистая находка!' : 'Осталось совсем немного'}</b><small>{complete ? 'Можно любоваться со всех сторон' : 'Ведите кистью по поверхности предмета'}</small></div><strong>{Math.round(progress)}<small>%</small></strong></div>
-      <div className="progress-track"><div className="progress-fill" style={{ width: `${progress}%` }} /></div>
-      <div className="care-bottom"><span>{complete ? 'Работа завершена' : dirt === 'слизь' ? 'Влажная очистка' : 'Сухая очистка'}</span><button onClick={resetDirt} className="reset-button"><span>↺</span> Начать заново</button></div>
+    <section className={`care-card ${complete ? 'finished' : ''}`} aria-label="Прогресс очистки" aria-live="polite">
+      <div className="progress-track" role="progressbar" aria-label="Очистка предмета" aria-valuemin={0} aria-valuemax={95} aria-valuenow={Math.round(progress)}><div className="progress-fill" style={{ width: `${progress / 95 * 100}%` }} /></div>
+      <strong className="progress-percent">{Math.round(progress)}<small>%</small></strong>
+      <button onClick={resetDirt} className="reset-button"><span>↺</span> Начать заново</button>
     </section>
 
   </main>;
