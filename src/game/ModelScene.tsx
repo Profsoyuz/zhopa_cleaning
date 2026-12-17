@@ -32,8 +32,14 @@ function создатьUVОчистки(geometry: THREE.BufferGeometry) {
     const normal = b.clone().sub(a).cross(c.clone().sub(a));
     const axis = Math.abs(normal.x) >= Math.abs(normal.y) && Math.abs(normal.x) >= Math.abs(normal.z) ? 0 : Math.abs(normal.y) >= Math.abs(normal.z) ? 1 : 2;
     const positive = normal.getComponent(axis) >= 0;
-    const column = axis === 0 ? (positive ? 0 : 1) : axis === 1 ? (positive ? 2 : 0) : (positive ? 1 : 2);
-    const row = axis === 0 ? (positive ? 0 : 1) : axis === 1 ? (positive ? 0 : 1) : (positive ? 1 : 0);
+    // Каждое направление нормали получает свою ячейку 3×2.
+    // Если две грани разделяют ячейку, мазок на одной может очистить другую.
+    const chart = axis === 0
+      ? (positive ? [0, 0] : [1, 0])
+      : axis === 1
+        ? (positive ? [2, 0] : [0, 1])
+        : (positive ? [1, 1] : [2, 1]);
+    const [column, row] = chart;
     for (let corner = 0; corner < 3; corner++) {
       const point = corner === 0 ? a : corner === 1 ? b : c;
       const u = axis === 0 ? (point.z - box.min.z) / Math.max(size.z, 1e-6) : axis === 1 ? (point.x - box.min.x) / Math.max(size.x, 1e-6) : (point.x - box.min.x) / Math.max(size.x, 1e-6);
