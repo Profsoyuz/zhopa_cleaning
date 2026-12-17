@@ -1,0 +1,9 @@
+node_modules/
+dist/
+assets/
+shiba/
+.vite-dev.*
+*.blend
+*.stl
+.DS_Store
+Desktop.ini

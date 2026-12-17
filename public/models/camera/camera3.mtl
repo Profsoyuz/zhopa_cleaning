@@ -1,0 +1,13 @@
+newmtl camera
+Kd 1 1 1
+map_Kd camera_Base_color.png
+newmtl grass
+Kd 1 1 1
+map_Kd grass_Base_color.png
+map_d grass_Opacity.png
+d 0.99
+newmtl shrooms_leaves
+Kd 1 1 1
+map_Kd shrooms_leaves_Base_color.png
+newmtl outline
+Kd 0.18 0.22 0.18

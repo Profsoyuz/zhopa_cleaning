@@ -1,0 +1,353 @@
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { OrbitControls } from '@react-three/drei';
+import { Bloom, EffectComposer, Vignette } from '@react-three/postprocessing';
+import * as THREE from 'three';
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { палитры, type ModelConfig, type Палитра } from './models';
+import { наложитьГрязь, обновитьГрязь, type Грязь } from './dirtShader';
+
+type Настройки = { модель: ModelConfig; грязь: Грязь; радиус: number; палитра: Палитра; стилизация: boolean; эффекты: boolean; сброс: number; завершено: boolean };
+type Props = Настройки & { onProgress: (value: number) => void };
+type Пробник = { point: THREE.Vector3; normal: THREE.Vector3; cleaned: boolean };
+type Излучатель = { current: ((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь) => void) | null };
+
+function ЧастицыГрязи({ emitter }: { emitter: Излучатель }) {
+  const { invalidate } = useThree();
+  const points = useRef<THREE.Points>(null);
+  const capacity = 72;
+  const positions = useMemo(() => new Float32Array(capacity * 3), []);
+  const colors = useMemo(() => new Float32Array(capacity * 3), []);
+  const particles = useMemo(() => Array.from({ length: capacity }, () => ({ velocity: new THREE.Vector3(), life: 0, maxLife: 1 })), []);
+  const cursor = useRef(0);
+  const geometry = useMemo(() => {
+    positions.fill(100000);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3).setUsage(THREE.DynamicDrawUsage));
+    g.setDrawRange(0, capacity);
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 100);
+    return g;
+  }, [positions, colors]);
+  const material = useMemo(() => {
+    const canvas = document.createElement('canvas'); canvas.width = 32; canvas.height = 32;
+    const ctx = canvas.getContext('2d')!;
+    const gradient = ctx.createRadialGradient(16, 16, 1, 16, 16, 15);
+    gradient.addColorStop(0, 'rgba(255,255,255,1)'); gradient.addColorStop(0.55, 'rgba(255,255,255,0.9)'); gradient.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = gradient; ctx.fillRect(0, 0, 32, 32);
+    const map = new THREE.CanvasTexture(canvas); map.colorSpace = THREE.SRGBColorSpace;
+    return new THREE.PointsMaterial({ size: 0.055, sizeAttenuation: true, map, transparent: true, alphaTest: 0.02, opacity: 0.82, vertexColors: true, depthWrite: false, blending: THREE.NormalBlending });
+  }, []);
+
+  useEffect(() => {
+    emitter.current = (point, normal, dirt) => {
+      for (let j = 0; j < 2; j++) {
+        const index = cursor.current++ % capacity;
+        const particle = particles[index];
+        const offset = index * 3;
+        positions[offset] = point.x + normal.x * 0.025;
+        positions[offset + 1] = point.y + normal.y * 0.025;
+        positions[offset + 2] = point.z + normal.z * 0.025;
+        particle.velocity.copy(normal).multiplyScalar(0.18 + Math.random() * 0.24).add(new THREE.Vector3((Math.random() - 0.5) * 0.23, Math.random() * 0.2, (Math.random() - 0.5) * 0.23));
+        particle.maxLife = particle.life = 0.35 + Math.random() * 0.35;
+        const color = dirt === 'слизь' ? new THREE.Color().setHSL(0.23 + Math.random() * 0.08, 0.35, 0.38 + Math.random() * 0.18) : new THREE.Color().setHSL(0.09, 0.2, 0.61 + Math.random() * 0.14);
+        colors[offset] = color.r; colors[offset + 1] = color.g; colors[offset + 2] = color.b;
+      }
+      (geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+      (geometry.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
+      invalidate();
+    };
+    return () => { emitter.current = null; geometry.dispose(); material.map?.dispose(); material.dispose(); };
+  }, [emitter, geometry, material, particles, positions, colors, invalidate]);
+
+  useFrame((_, delta) => {
+    let active = false;
+    for (let i = 0; i < capacity; i++) {
+      const particle = particles[i];
+      if (particle.life <= 0) continue;
+      particle.life -= delta;
+      const offset = i * 3;
+      if (particle.life <= 0) {
+        positions[offset] = positions[offset + 1] = positions[offset + 2] = 100000;
+        colors[offset] = colors[offset + 1] = colors[offset + 2] = 0;
+        active = true;
+        continue;
+      }
+      active = true;
+      positions[offset] += particle.velocity.x * delta;
+      positions[offset + 1] += particle.velocity.y * delta;
+      positions[offset + 2] += particle.velocity.z * delta;
+      particle.velocity.y -= delta * 0.42;
+      const fade = Math.max(0, particle.life / particle.maxLife);
+      colors[offset] *= fade; colors[offset + 1] *= fade; colors[offset + 2] *= fade;
+    }
+    if (active) {
+      (geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+      (geometry.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
+      invalidate();
+    }
+  });
+  return <points ref={points} geometry={geometry} material={material} frustumCulled={false} />;
+}
+
+function создатьПробники(root: THREE.Object3D, count = 1200): Пробник[] {
+  root.updateMatrixWorld(true);
+  const triangles: { a: THREE.Vector3; b: THREE.Vector3; c: THREE.Vector3; area: number; end: number }[] = [];
+  let totalArea = 0;
+  root.traverse((item) => {
+    if (!(item instanceof THREE.Mesh) || !item.visible) return;
+    const position = item.geometry.getAttribute('position');
+    const index = item.geometry.index;
+    if (!position) return;
+    const vertex = (i: number) => new THREE.Vector3().fromBufferAttribute(position, i).applyMatrix4(item.matrixWorld);
+    const n = index ? index.count : position.count;
+    for (let i = 0; i + 2 < n; i += 3) {
+      const a = vertex(index ? index.getX(i) : i), b = vertex(index ? index.getX(i + 1) : i + 1), c = vertex(index ? index.getX(i + 2) : i + 2);
+      const area = b.clone().sub(a).cross(c.clone().sub(a)).length() * 0.5;
+      if (area > 1e-8) { totalArea += area; triangles.push({ a, b, c, area, end: totalArea }); }
+    }
+  });
+  if (!triangles.length) return [];
+  const samples: Пробник[] = [];
+  for (let i = 0; i < count; i++) {
+    const target = Math.random() * totalArea;
+    let low = 0, high = triangles.length - 1;
+    while (low < high) { const mid = (low + high) >> 1; if (triangles[mid].end < target) low = mid + 1; else high = mid; }
+    const cursor = low;
+    const tri = triangles[cursor];
+    const r = Math.sqrt(Math.random()), s = Math.random();
+    const point = tri.a.clone().multiplyScalar(1 - r).addScaledVector(tri.b, r * (1 - s)).addScaledVector(tri.c, r * s);
+    const normal = tri.b.clone().sub(tri.a).cross(tri.c.clone().sub(tri.a)).normalize();
+    samples.push({ point, normal, cleaned: false });
+  }
+  return samples;
+}
+
+function ЗагрузитьМодель({ config, onReady }: { config: ModelConfig; onReady: (root: THREE.Object3D | null) => void }) {
+  useEffect(() => {
+    let отменено = false;
+    let загруженная: THREE.Object3D | null = null;
+    const путь = config.url.slice(0, config.url.lastIndexOf('/') + 1);
+    const готово = (root: THREE.Object3D) => {
+      if (отменено) { очиститьОбъект(root); return; }
+      root.updateMatrixWorld(true);
+      const bounds = new THREE.Box3().setFromObject(root);
+      const size = bounds.getSize(new THREE.Vector3());
+      const center = bounds.getCenter(new THREE.Vector3());
+      const max = Math.max(size.x, size.y, size.z) || 1;
+      const fitScale = (2.25 / max) * config.scale;
+      root.scale.setScalar(fitScale);
+      root.position.copy(center).multiplyScalar(-fitScale);
+      root.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+        const geometry = child.geometry;
+        if (!geometry.getAttribute('uv')) {
+          const positions = geometry.getAttribute('position');
+          const bounds = new THREE.Box3().setFromBufferAttribute(positions as THREE.BufferAttribute);
+          const uv: number[] = [];
+          for (let i = 0; i < positions.count; i++) {
+            const x = positions.getX(i), y = positions.getY(i);
+            uv.push((x - bounds.min.x) / Math.max(0.0001, bounds.max.x - bounds.min.x), (y - bounds.min.y) / Math.max(0.0001, bounds.max.y - bounds.min.y));
+          }
+          geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+        }
+        geometry.setAttribute('cleanUv', geometry.getAttribute('uv'));
+        const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 512;
+        const context = canvas.getContext('2d')!; context.fillStyle = '#000'; context.fillRect(0, 0, 512, 512);
+        const mask = new THREE.CanvasTexture(canvas); mask.colorSpace = THREE.NoColorSpace; mask.generateMipmaps = false; mask.minFilter = THREE.LinearFilter; mask.magFilter = THREE.LinearFilter;
+        child.userData.cleanCanvas = canvas; child.userData.cleanContext = context; child.userData.cleanMask = mask;
+        child.castShadow = true;
+        child.receiveShadow = true;
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        const replaced = mats.map((mat) => наложитьГрязь(mat, 'слизь', mask));
+        child.material = Array.isArray(child.material) ? replaced : replaced[0];
+      });
+      загруженная = root;
+      onReady(root);
+    };
+    if (config.format === 'gltf') {
+      new GLTFLoader().load(config.url, (gltf) => готово(gltf.scene));
+    } else if (config.format === 'obj') {
+      const baseName = config.url.split('/').pop()!.replace(/\.obj$/i, '');
+      const loader = new MTLLoader();
+      loader.setPath(путь);
+      loader.load(config.materialFile ?? `${baseName}.mtl`, (materials) => {
+        materials.preload();
+        Object.values(materials.materials).forEach((material) => {
+          const textured = material as THREE.MeshPhongMaterial;
+          if (textured.map) textured.map.colorSpace = THREE.SRGBColorSpace;
+          textured.color?.set('#ffffff');
+          if (textured.alphaMap) {
+            textured.alphaMap.colorSpace = THREE.NoColorSpace;
+            textured.alphaTest = 0.32;
+            textured.transparent = false;
+            textured.side = THREE.DoubleSide;
+          }
+        });
+        const obj = new OBJLoader(); obj.setMaterials(materials); obj.load(config.url, готово);
+      }, undefined, () => new OBJLoader().load(config.url, готово));
+    } else {
+      new FBXLoader().load(config.url, (root) => {
+        if (config.texture) {
+          new THREE.TextureLoader().load(config.texture, (texture) => {
+            texture.colorSpace = THREE.SRGBColorSpace;
+            root.traverse((child) => {
+              if (!(child instanceof THREE.Mesh)) return;
+              const mats = Array.isArray(child.material) ? child.material : [child.material];
+              mats.forEach((mat) => { if (mat instanceof THREE.MeshStandardMaterial) { mat.map = texture; mat.needsUpdate = true; } });
+            });
+            готово(root);
+          }, undefined, () => готово(root));
+        } else готово(root);
+      });
+    }
+    return () => { отменено = true; onReady(null); if (загруженная) очиститьОбъект(загруженная); };
+  }, [config, onReady]);
+  return null;
+}
+
+function очиститьОбъект(root: THREE.Object3D) {
+  root.traverse((item) => {
+    if (!(item instanceof THREE.Mesh)) return;
+    item.geometry.dispose();
+    (item.userData.cleanMask as THREE.Texture | undefined)?.dispose();
+    const materials = Array.isArray(item.material) ? item.material : [item.material];
+    materials.forEach((m) => { m.dispose(); Object.values(m).forEach((v) => { if (v instanceof THREE.Texture) v.dispose(); }); });
+  });
+}
+
+function Управление({ root, настройки, onProgress, emitter }: { root: THREE.Object3D | null; настройки: Props; onProgress: Props['onProgress']; emitter: Излучатель }) {
+  const { camera, gl, scene, invalidate } = useThree();
+  const probes = useRef<Пробник[]>([]);
+  const cleanedCount = useRef(0);
+  const mats = useRef<THREE.Material[]>([]);
+  const lastDab = useRef<THREE.Vector3 | null>(null);
+  const lastUv = useRef<THREE.Vector2 | null>(null);
+  const lastMesh = useRef<THREE.Object3D | null>(null);
+  const previousReset = useRef(настройки.сброс);
+  const latest = useRef({ ...настройки, onProgress });
+  latest.current = { ...настройки, onProgress };
+
+  useEffect(() => {
+    if (!root) return;
+    const newMats: THREE.Material[] = [];
+    root.traverse((item) => { if (item instanceof THREE.Mesh) { const ms = Array.isArray(item.material) ? item.material : [item.material]; newMats.push(...ms); } });
+    mats.current = newMats;
+    probes.current = создатьПробники(root);
+    cleanedCount.current = 0;
+    обновитьГрязь(newMats, настройки.грязь, настройки.стилизация);
+    latest.current.onProgress(0);
+    return () => { mats.current = []; };
+  }, [root, настройки.модель.id]);
+
+  useEffect(() => {
+    обновитьГрязь(mats.current, настройки.грязь, настройки.стилизация);
+  }, [настройки.грязь, настройки.радиус, настройки.стилизация]);
+
+  useEffect(() => {
+    if (previousReset.current !== настройки.сброс) {
+      previousReset.current = настройки.сброс;
+      root?.traverse((item) => {
+        if (!(item instanceof THREE.Mesh)) return;
+        const context = item.userData.cleanContext as CanvasRenderingContext2D | undefined;
+        const canvas = item.userData.cleanCanvas as HTMLCanvasElement | undefined;
+        if (context && canvas) { context.fillStyle = '#000'; context.fillRect(0, 0, canvas.width, canvas.height); (item.userData.cleanMask as THREE.Texture).needsUpdate = true; }
+      });
+      probes.current.forEach((probe) => { probe.cleaned = false; });
+      cleanedCount.current = 0;
+      обновитьГрязь(mats.current, настройки.грязь, настройки.стилизация);
+      onProgress(0);
+    }
+  }, [настройки.сброс, настройки.радиус, настройки.грязь, настройки.стилизация, onProgress]);
+
+  useEffect(() => {
+    const element = gl.domElement;
+    const raycaster = new THREE.Raycaster();
+    const mouse = new THREE.Vector2();
+    let active = false;
+    let lastProgressUpdate = 0;
+    let lastParticleTime = 0;
+    const paint = (mesh: THREE.Object3D, uv: THREE.Vector2, radius: number) => {
+      const data = mesh.userData;
+      const context = data.cleanContext as CanvasRenderingContext2D | undefined;
+      const canvas = data.cleanCanvas as HTMLCanvasElement | undefined;
+      if (!context || !canvas) return;
+      const px = uv.x * canvas.width, py = (1 - uv.y) * canvas.height;
+      const brushRadius = Math.max(5, (radius / 2.25) * 0.58 * canvas.width);
+      const gradient = context.createRadialGradient(px, py, 0, px, py, brushRadius);
+      gradient.addColorStop(0, 'rgba(255,255,255,1)'); gradient.addColorStop(0.72, 'rgba(255,255,255,0.92)'); gradient.addColorStop(1, 'rgba(255,255,255,0)');
+      context.fillStyle = gradient; context.beginPath(); context.arc(px, py, brushRadius, 0, Math.PI * 2); context.fill();
+    };
+    const dab = (event: PointerEvent) => {
+      if (!root || latest.current.завершено) return;
+      const rect = element.getBoundingClientRect();
+      mouse.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
+      raycaster.setFromCamera(mouse, camera);
+      const hit = raycaster.intersectObject(root, true)[0];
+      if (!hit || !hit.face || !hit.uv) { lastDab.current = null; lastUv.current = null; lastMesh.current = null; return; }
+      const worldPoint = hit.point.clone();
+      const worldNormal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+      const now = performance.now();
+      if (now - lastParticleTime > 48) { emitter.current?.(worldPoint, worldNormal, latest.current.грязь); lastParticleTime = now; }
+      const radius = latest.current.радиус;
+      const previous = lastDab.current;
+      const previousUv = lastMesh.current === hit.object ? lastUv.current : null;
+      const distance = previous ? previous.distanceTo(worldPoint) : 0;
+      const steps = Math.max(1, Math.ceil(distance / (radius * 0.32)));
+      for (let i = 1; i <= steps; i++) {
+        const point = previous ? previous.clone().lerp(worldPoint, i / steps) : worldPoint.clone();
+        const uv = previousUv ? previousUv.clone().lerp(hit.uv, i / steps) : hit.uv.clone();
+        paint(hit.object, uv, radius);
+        for (const probe of probes.current) {
+          if (!probe.cleaned && probe.point.distanceToSquared(point) <= radius * radius && probe.normal.dot(worldNormal) > 0.3) {
+            probe.cleaned = true;
+            cleanedCount.current++;
+          }
+        }
+      }
+      (hit.object.userData.cleanMask as THREE.Texture).needsUpdate = true;
+      invalidate();
+      lastDab.current = worldPoint;
+      lastUv.current = hit.uv.clone();
+      lastMesh.current = hit.object;
+      const progress = probes.current.length ? Math.min(95, Math.round(cleanedCount.current / probes.current.length * 100)) : 0;
+      if (now - lastProgressUpdate > 90 || progress >= 93) {
+        lastProgressUpdate = now;
+        latest.current.onProgress(progress);
+      }
+    };
+    const down = (event: PointerEvent) => { if (event.button === 0) { active = true; lastDab.current = null; lastUv.current = null; lastMesh.current = null; dab(event); element.setPointerCapture?.(event.pointerId); } };
+    const move = (event: PointerEvent) => { if (active && (event.buttons & 1) !== 0) dab(event); };
+    const up = () => { active = false; lastDab.current = null; lastUv.current = null; lastMesh.current = null; };
+    const context = (event: Event) => event.preventDefault();
+    element.addEventListener('pointerdown', down); element.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up); element.addEventListener('contextmenu', context);
+    return () => { element.removeEventListener('pointerdown', down); element.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); element.removeEventListener('contextmenu', context); };
+  }, [gl, camera, root, emitter, invalidate]);
+
+  useEffect(() => { scene.background = new THREE.Color(палитры[настройки.палитра].фон); }, [scene, настройки.палитра]);
+  return <>{root && <primitive object={root} key={настройки.модель.id} />}</>;
+}
+
+export function ModelScene(props: Props) {
+  const [root, setRoot] = useState<THREE.Object3D | null>(null);
+  const emitter = useRef<((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь) => void) | null>(null);
+  const modelReady = useMemo(() => (r: THREE.Object3D | null) => setRoot(r), []);
+  const bg = палитры[props.палитра].фон;
+  return <Canvas className="game-canvas" frameloop="demand" camera={{ position: [0, 0, 4.6], fov: 38, near: 0.1, far: 30 }} dpr={[1, 1.1]} gl={{ antialias: true, alpha: false }} onCreated={({ gl }) => { gl.outputColorSpace = THREE.SRGBColorSpace; gl.toneMapping = THREE.NoToneMapping; }}>
+    <color attach="background" args={[bg]} />
+    <ambientLight intensity={0.7} color="#fff5df" />
+    <directionalLight position={[3, 5, 4]} intensity={1.5} color="#fff1d2" />
+    <directionalLight position={[-4, 1, -2]} intensity={0.5} color="#9bb6a3" />
+    <Suspense fallback={null}>
+      <ЗагрузитьМодель config={props.модель} onReady={modelReady} />
+      <Управление root={root} настройки={props} onProgress={props.onProgress} emitter={emitter} />
+      <ЧастицыГрязи emitter={emitter} />
+    </Suspense>
+    <OrbitControls makeDefault enablePan={false} minDistance={2.6} maxDistance={8} minPolarAngle={0.1} maxPolarAngle={Math.PI - 0.1} rotateSpeed={0.7} zoomSpeed={0.65} mouseButtons={{ LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }} />
+    {props.эффекты && <EffectComposer multisampling={0}><Bloom intensity={0.22} luminanceThreshold={0.85} mipmapBlur /><Vignette eskil={false} offset={0.24} darkness={0.18} /></EffectComposer>}
+  </Canvas>;
+}

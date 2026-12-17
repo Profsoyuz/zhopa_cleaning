@@ -1,0 +1,7 @@
+newmtl cattroller
+Kd 1 1 1
+map_Kd cattroller_2D_View.png
+newmtl None
+Kd 0.8 0.8 0.8
+newmtl outline
+Kd 0.16 0.18 0.16
