@@ -53,11 +53,13 @@ button { color: inherit; }
 .mouse-glyph { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid #b8c0b0; border-radius: 50%; font-size: 14px; color: #70806a; }
 .care-card { position: absolute; z-index: 2; right: 5.2%; bottom: 14.7%; display: flex; align-items: center; gap: 10px; width: 320px; padding: 9px 11px; border: 1px solid #f5f1e8b8; border-radius: 13px; background: #f8f6edb8; box-shadow: 0 7px 18px #4e594510; backdrop-filter: blur(6px); opacity: .76; transition: opacity .25s ease, background .25s ease, box-shadow .25s ease; }
 .care-card:hover, .care-card:focus-within { opacity: .98; background: #f8f6edee; box-shadow: 0 10px 26px #4e59451a; }
-.care-card.finished { border-color: #c8d8bb; background: #f5f8e9ee; }
+.care-card.finished { border-color: #c8d8bb; background: #f5f8e9ee; animation: finish-pop .62s cubic-bezier(.2,.85,.25,1); }
+@keyframes finish-pop { 0% { transform: scale(.92); opacity: .72; } 58% { transform: scale(1.045); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
 .progress-track { flex: 1; min-width: 48px; height: 5px; margin: 0; overflow: hidden; border-radius: 5px; background: #e6e7dc; }.progress-fill { height: 100%; background: linear-gradient(90deg, #879778, #a8b48c); border-radius: inherit; transition: width .28s ease; }
 .progress-percent { flex: 0 0 auto; min-width: 31px; text-align: right; font: 500 16px Georgia, serif; color: #5a6c51; }.progress-percent small { margin-left: 1px; font: 400 9px 'Segoe UI', sans-serif; }
 .reset-button { display: inline-flex; align-items: center; gap: 4px; border: 1px solid #cfd9c4; padding: 6px 10px; border-radius: 999px; background: #edf0e5; color: #617458; font-size: 10px; font-weight: 600; cursor: pointer; transition: background .18s ease, border-color .18s ease, transform .18s ease; }
 .reset-button:hover { border-color: #aab99d; background: #e3e9d9; transform: translateY(-1px); }
 .reset-button:focus-visible { outline: 2px solid #7b906c; outline-offset: 2px; }
 .reset-button span { font-size: 14px; }
+@media (prefers-reduced-motion: reduce) { .care-card.finished { animation: none; } }
 @media (max-height: 740px) { .object-heading { top: 13%; } .settings-card { top: 17%; }.model-dock { bottom: 5%; }.care-card { bottom: 12.7%; }.gesture-hint { bottom: 7.2%; } }

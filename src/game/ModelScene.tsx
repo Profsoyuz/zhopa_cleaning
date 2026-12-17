@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import { Bloom, EffectComposer, Vignette } from '@react-three/postprocessing';
@@ -9,7 +9,7 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { палитры, type ModelConfig, type Палитра } from './models';
-import { наложитьГрязь, обновитьГрязь, type Грязь } from './dirtShader';
+import { наложитьГрязь, обновитьГрязь, установитьЗавершение, type Грязь } from './dirtShader';
 import { восстановитьМаску, сохранитьМаскуМодели, сброситьМаскиМодели } from './cleaningStore';
 
 type Настройки = { модель: ModelConfig; грязь: Грязь; радиус: number; палитра: Палитра; стилизация: boolean; эффекты: boolean; сброс: number; завершено: boolean };
@@ -369,6 +369,11 @@ function Управление({ root, настройки, onProgress, emitter }:
   }, [настройки.грязь, настройки.радиус, настройки.стилизация]);
 
   useEffect(() => {
+    установитьЗавершение(mats.current, настройки.завершено);
+    invalidate();
+  }, [настройки.завершено, invalidate]);
+
+  useEffect(() => {
     if (previousReset.current !== настройки.сброс) {
       previousReset.current = настройки.сброс;
       root?.traverse((item) => {
@@ -465,40 +470,71 @@ function Управление({ root, настройки, onProgress, emitter }:
   return <>{root && <primitive object={root} key={настройки.модель.id} />}</>;
 }
 
-function ВступительныйОблёт({ готово, controlsRef }: { готово: boolean; controlsRef: React.RefObject<OrbitControlsImpl | null> }) {
+function ВступительныйОблёт({ готово, завершено, модельId, controlsRef }: { готово: boolean; завершено: boolean; модельId: string; controlsRef: React.RefObject<OrbitControlsImpl | null> }) {
   const { camera, invalidate } = useThree();
-  const движение = useRef<{ начато: number; откуда: THREE.Spherical; куда: THREE.Spherical } | null>(null);
+  const движение = useRef<{ начато: number; откуда: THREE.Spherical; куда: THREE.Spherical; длительность: number; тип: 'вступление' | 'завершение'; модельId: string } | null>(null);
   const ужеЗапущено = useRef(false);
+  const завершённыеМодели = useRef(new Set<string>());
+  const текущаяМодель = useRef(модельId);
+  const положение = useMemo(() => new THREE.Vector3(), []);
+  текущаяМодель.current = модельId;
+
+  const запуститьДвижение = useCallback((distance: number, turn: number, tilt: number, duration: number, type: 'вступление' | 'завершение', owner: string) => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+    const offset = camera.position.clone().sub(controls.target);
+    const from = new THREE.Spherical().setFromVector3(offset);
+    const to = from.clone();
+    to.radius = Math.min(controls.maxDistance - 0.05, from.radius + distance);
+    to.theta += turn;
+    to.phi = THREE.MathUtils.clamp(to.phi + tilt, controls.minPolarAngle, controls.maxPolarAngle);
+    controls.enabled = false;
+    движение.current = { начато: performance.now(), откуда: from, куда: to, длительность: duration, тип: type, модельId: owner };
+    invalidate();
+  }, [camera, controlsRef, invalidate]);
 
   useEffect(() => {
-    const controls = controlsRef.current;
-    if (!готово || ужеЗапущено.current || !controls) return;
+    if (!готово || ужеЗапущено.current) return;
     ужеЗапущено.current = true;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    запуститьДвижение(0.92, 0.62, -0.18, 1100, 'вступление', модельId);
+  }, [готово, модельId, запуститьДвижение]);
 
-    const offset = camera.position.clone().sub(controls.target);
-    const откуда = new THREE.Spherical().setFromVector3(offset);
-    const куда = откуда.clone();
-    куда.radius = Math.min(controls.maxDistance, откуда.radius + 0.62);
-    куда.theta += 0.48;
-    куда.phi = THREE.MathUtils.clamp(куда.phi - 0.14, controls.minPolarAngle, controls.maxPolarAngle);
-    controls.enabled = false;
-    движение.current = { начато: performance.now(), откуда, куда };
-    invalidate();
-  }, [готово, camera, controlsRef, invalidate]);
+  useEffect(() => {
+    if (!завершено) {
+      завершённыеМодели.current.delete(модельId);
+      if (движение.current?.тип === 'завершение') {
+        движение.current = null;
+        if (controlsRef.current) controlsRef.current.enabled = true;
+        invalidate();
+      }
+      return;
+    }
+    if (!готово || завершённыеМодели.current.has(модельId)) return;
+    завершённыеМодели.current.add(модельId);
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    запуститьДвижение(0.95, 0.82, -0.04, 1350, 'завершение', модельId);
+  }, [завершено, готово, модельId, controlsRef, invalidate, запуститьДвижение]);
 
   useFrame(() => {
     const анимация = движение.current;
     const controls = controlsRef.current;
     if (!анимация || !controls) return;
-    const t = THREE.MathUtils.clamp((performance.now() - анимация.начато) / 1050, 0, 1);
-    const ease = t * t * (3 - 2 * t);
+    if (анимация.модельId !== текущаяМодель.current) {
+      движение.current = null;
+      controls.enabled = true;
+      return;
+    }
+    const t = THREE.MathUtils.clamp((performance.now() - анимация.начато) / анимация.длительность, 0, 1);
+    const ease = анимация.тип === 'завершение'
+      ? 1 + 1.70158 * (t - 1) ** 3 + 1.70158 * (t - 1) ** 2
+      : t * t * (3 - 2 * t);
     const spherical = new THREE.Spherical(
       THREE.MathUtils.lerp(анимация.откуда.radius, анимация.куда.radius, ease),
       THREE.MathUtils.lerp(анимация.откуда.phi, анимация.куда.phi, ease),
       THREE.MathUtils.lerp(анимация.откуда.theta, анимация.куда.theta, ease)
     );
-    camera.position.copy(new THREE.Vector3().setFromSpherical(spherical).add(controls.target));
+    camera.position.copy(положение.setFromSpherical(spherical).add(controls.target));
     controls.update();
     if (t >= 1) {
       controls.enabled = true;
@@ -526,8 +562,8 @@ export function ModelScene(props: Props) {
       <Управление root={root} настройки={props} onProgress={props.onProgress} emitter={emitter} />
       <ЧастицыГрязи emitter={emitter} />
     </Suspense>
-    <ВступительныйОблёт готово={!!root} controlsRef={controls} />
     <OrbitControls ref={controls} makeDefault enablePan={false} minDistance={2.6} maxDistance={8} minPolarAngle={0.1} maxPolarAngle={Math.PI - 0.1} rotateSpeed={0.7} zoomSpeed={0.65} mouseButtons={{ LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }} />
+    <ВступительныйОблёт готово={!!root} завершено={props.завершено} модельId={props.модель.id} controlsRef={controls} />
     {props.эффекты && <EffectComposer multisampling={0}><Bloom intensity={0.22} luminanceThreshold={0.85} mipmapBlur /><Vignette eskil={false} offset={0.24} darkness={0.18} /></EffectComposer>}
   </Canvas>;
 }

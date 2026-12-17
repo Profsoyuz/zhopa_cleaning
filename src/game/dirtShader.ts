@@ -9,7 +9,8 @@ export function наложитьГрязь(material: THREE.Material, dirt: Гр�
     uStyle: { value: 1 },
     uCleanMask: { value: cleanMask },
     uCleanTexture: { value: cleanTexture ?? null },
-    uHasCleanTexture: { value: cleanTexture ? 1 : 0 }
+    uHasCleanTexture: { value: cleanTexture ? 1 : 0 },
+    uForceClean: { value: 0 }
   };
   copy.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
@@ -23,6 +24,7 @@ uniform float uStyle;
 uniform sampler2D uCleanMask;
 uniform sampler2D uCleanTexture;
 uniform int uHasCleanTexture;
+uniform int uForceClean;
 float dirtNoise(vec3 p) { return fract(sin(dot(p, vec3(12.9898,78.233,45.164))) * 43758.5453); }
 float smoothNoise(vec3 p) {
   vec3 cell = floor(p);
@@ -38,7 +40,7 @@ float smoothNoise(vec3 p) {
     shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
 float dirtPattern = smoothNoise(vWorldPoint * (uDirtKind == 0 ? 5.5 : 8.0));
 float dirtMask = smoothstep(0.38, 0.72, dirtPattern) * (uDirtKind == 0 ? 0.62 : 0.5);
-float cleaned = texture2D(uCleanMask, vCleanUv).r;
+float cleaned = max(texture2D(uCleanMask, vCleanUv).r, float(uForceClean));
 dirtMask *= (1.0 - cleaned);
 if (uHasCleanTexture == 1) {
   dirtMask = 0.0;
@@ -66,5 +68,12 @@ export function обновитьГрязь(materials: THREE.Material[], dirt: Г
     if (!u) continue;
     u.uDirtKind.value = dirt === 'слизь' ? 0 : 1;
     u.uStyle.value = stylized ? 1 : 0;
+  }
+}
+
+export function установитьЗавершение(materials: THREE.Material[], завершено: boolean) {
+  for (const material of materials) {
+    const uniforms = (material as THREE.Material & { userData: { cleanUniforms?: Record<string, { value: unknown }> } }).userData.cleanUniforms;
+    if (uniforms?.uForceClean) uniforms.uForceClean.value = завершено ? 1 : 0;
   }
 }
