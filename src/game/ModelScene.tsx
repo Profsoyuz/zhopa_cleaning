@@ -471,9 +471,11 @@ export function ModelScene(props: Props) {
   const bg = палитры[props.палитра].фон;
   return <Canvas className="game-canvas" frameloop="demand" camera={{ position: [0, 0, 4.6], fov: 38, near: 0.1, far: 30 }} dpr={[1, 1.1]} gl={{ antialias: true, alpha: false }} onCreated={({ gl }) => { gl.outputColorSpace = THREE.SRGBColorSpace; gl.toneMapping = THREE.NoToneMapping; }}>
     <color attach="background" args={[bg]} />
-    <ambientLight intensity={0.7} color="#fff5df" />
-    <directionalLight position={[3, 5, 4]} intensity={1.5} color="#fff1d2" />
-    <directionalLight position={[-4, 1, -2]} intensity={0.5} color="#9bb6a3" />
+    <ambientLight intensity={0.78} color="#fff2df" />
+    <hemisphereLight color="#fff4df" groundColor="#b79a78" intensity={0.72} />
+    <directionalLight position={[3, 5, 4]} intensity={1.35} color="#fff0d1" />
+    <directionalLight position={[0, -3, 4]} intensity={0.8} color="#ffd3a0" />
+    <directionalLight position={[-4, 1, -2]} intensity={0.45} color="#a4b9a0" />
     <Suspense fallback={null}>
       <ЗагрузитьМодель config={props.модель} onReady={modelReady} />
       <Управление root={root} настройки={props} onProgress={props.onProgress} emitter={emitter} />
