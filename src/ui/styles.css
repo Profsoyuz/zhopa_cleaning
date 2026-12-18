@@ -1,9 +1,9 @@
 :root { font-family: 'Segoe UI', sans-serif; color: #343d34; background: #dce2d5; font-synthesis: none; text-rendering: optimizeLegibility; }
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 900px; min-height: 680px; overflow: hidden; }
+body { margin: 0; min-height: 520px; overflow: hidden; }
 button, input { font: inherit; }
 button { color: inherit; }
-.app-shell { position: relative; width: 100vw; height: 100vh; min-height: 680px; overflow: hidden; background: var(--wash); transition: background .5s ease; }
+.app-shell { position: relative; width: 100vw; height: 100vh; min-height: 520px; overflow: hidden; background: var(--wash); transition: background .5s ease; }
 .game-canvas { position: absolute !important; inset: 0; z-index: 0; }
 .game-canvas { cursor: none; }
 .brush-cursor { position: fixed; z-index: 5; top: 0; left: 0; display: grid; place-items: center; pointer-events: none; opacity: 0; border: 1px solid #70845a; border-radius: 50%; background: #e7efc21c; box-shadow: 0 0 0 2px #f4f1d955, 0 1px 8px #25351c25; transition: opacity .12s ease; }
@@ -61,5 +61,19 @@ button { color: inherit; }
 .reset-button:hover { border-color: #aab99d; background: #e3e9d9; transform: translateY(-1px); }
 .reset-button:focus-visible { outline: 2px solid #7b906c; outline-offset: 2px; }
 .reset-button span { font-size: 14px; }
+.test-progress-pill { position: absolute; z-index: 2; right: 5.2%; bottom: 7.3%; display: flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid #f4f0e5; border-radius: 11px; background: #f8f6edce; box-shadow: 0 6px 18px #4e594510; backdrop-filter: blur(10px); font-size: 11px; color: #5f6c59; }
+.test-progress-pill input { width: 52px; padding: 3px 6px; border: 1px solid #cfd9c4; border-radius: 7px; background: #fffdf6; color: #344034; text-align: center; }
+.test-progress-pill button { border: 1px solid #cfd9c4; padding: 4px 9px; border-radius: 999px; background: #edf0e5; color: #465541; font-size: 10px; font-weight: 600; cursor: pointer; }
+.test-progress-pill button:hover { border-color: #aab99d; background: #e3e9d9; }
 @media (prefers-reduced-motion: reduce) { .care-card.finished { animation: none; } }
-@media (max-height: 740px) { .object-heading { top: 13%; } .settings-card { top: 17%; }.model-dock { bottom: 5%; }.care-card { bottom: 12.7%; }.gesture-hint { bottom: 7.2%; } }
+@media (max-height: 740px) { .object-heading { top: 13%; } .settings-card { top: 17%; }.model-dock { bottom: 5%; }.care-card { bottom: 12.7%; }.test-progress-pill { bottom: 5%; }.gesture-hint { bottom: 7.2%; } }
+@media (max-width: 1120px) {
+  .topbar { left: 16px; right: 16px; top: 16px; }
+  .object-heading { top: 72px; left: 16px; max-width: calc(100vw - 240px); }
+  .settings-card { right: 16px; top: 72px; width: min(244px, calc(100vw - 32px)); }
+  .model-dock { left: 16px; bottom: 14px; transform: none; max-width: calc(100vw - 32px); overflow-x: auto; }
+  .care-card { right: 16px; bottom: 112px; width: min(286px, calc(100vw - 32px)); }
+  .test-progress-pill { right: 16px; bottom: 70px; }
+  .gesture-hint { left: 16px; bottom: 72px; }
+}
+@media (max-width: 720px) { .gesture-hint { display: none; } }

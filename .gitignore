@@ -2,6 +2,8 @@ node_modules/
 dist/
 assets/
 shiba/
+Модели/
+TODO_LATER.txt
 .vite-dev.*
 *.blend
 *.stl

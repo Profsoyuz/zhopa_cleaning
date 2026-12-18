@@ -1,0 +1,240 @@
+import type { Грязь } from './dirtShader';
+
+type SoundKey =
+  | 'dust-1' | 'dust-2' | 'dust-3' | 'dust-4'
+  | 'slime-1' | 'slime-2' | 'slime-3' | 'slime-4' | 'slime-5'
+  | 'ui-click' | 'switch' | 'finish' | 'camera-wind';
+
+const SOUND_FILES: Record<SoundKey, string> = {
+  'dust-1': 'sfx/dust-1.mp3',
+  'dust-2': 'sfx/dust-2.mp3',
+  'dust-3': 'sfx/dust-3.mp3',
+  'dust-4': 'sfx/dust-4.mp3',
+  'slime-1': 'sfx/slime-1.mp3',
+  'slime-2': 'sfx/slime-2.mp3',
+  'slime-3': 'sfx/slime-3.mp3',
+  'slime-4': 'sfx/slime-4.mp3',
+  'slime-5': 'sfx/slime-5.mp3',
+  'ui-click': 'sfx/ui-click.mp3',
+  switch: 'sfx/switch.mp3',
+  finish: 'sfx/finish.mp3',
+  'camera-wind': 'sfx/camera-wind.mp3',
+};
+
+const DUST_KEYS: SoundKey[] = ['dust-1', 'dust-2', 'dust-3', 'dust-4'];
+const SLIME_KEYS: SoundKey[] = ['slime-1', 'slime-2', 'slime-3', 'slime-4', 'slime-5'];
+
+const publicSfx = (path: string) => `${import.meta.env.BASE_URL}${path.replace(/^\/+/, '')}`;
+
+class SoundEngine {
+  private ctx: AudioContext | null = null;
+  private outputNode: AudioNode | null = null;
+  private masterGain: GainNode | null = null;
+  private buffers = new Map<SoundKey, AudioBuffer>();
+  private loading = new Map<SoundKey, Promise<AudioBuffer | null>>();
+  private activeScrubNodes = new Set<{ gain: GainNode; source: AudioBufferSourceNode }>();
+  private finishEpoch = 0;
+  private enabled = true;
+  private lastScrubAt = 0;
+  private lastDustIndex = -1;
+  private lastSlimeIndex = -1;
+  private preloaded = false;
+
+  private ensureContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return null;
+      const ctx = new AudioCtx();
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -14;
+      compressor.knee.value = 12;
+      compressor.ratio.value = 4;
+      compressor.attack.value = 0.005;
+      compressor.release.value = 0.12;
+
+      const master = ctx.createGain();
+      master.gain.value = this.enabled ? 0.85 : 0;
+
+      compressor.connect(master);
+      master.connect(ctx.destination);
+
+      this.ctx = ctx;
+      this.outputNode = compressor;
+      this.masterGain = master;
+    }
+    if (this.ctx.state === 'suspended') void this.ctx.resume();
+    return this.ctx;
+  }
+
+  private async loadBuffer(key: SoundKey): Promise<AudioBuffer | null> {
+    const cached = this.buffers.get(key);
+    if (cached) return cached;
+    const inflight = this.loading.get(key);
+    if (inflight) return inflight;
+
+    const ctx = this.ensureContext();
+    if (!ctx) return null;
+
+    const job = fetch(publicSfx(SOUND_FILES[key]))
+      .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((buf) => ctx.decodeAudioData(buf))
+      .then((decoded) => {
+        this.buffers.set(key, decoded);
+        return decoded;
+      })
+      .catch(() => null)
+      .finally(() => {
+        this.loading.delete(key);
+      });
+
+    this.loading.set(key, job);
+    return job;
+  }
+
+  unlockAndPreload() {
+    if (!this.enabled) return;
+    this.ensureContext();
+    if (this.preloaded) return;
+    this.preloaded = true;
+    (Object.keys(SOUND_FILES) as SoundKey[]).forEach((key) => {
+      void this.loadBuffer(key);
+    });
+  }
+
+  setEnabled(enabled: boolean) {
+    this.enabled = enabled;
+    if (!enabled) {
+      this.finishEpoch++;
+      this.stopScrub();
+    }
+    if (this.ctx && this.masterGain) {
+      this.masterGain.gain.setValueAtTime(enabled ? 0.85 : 0, this.ctx.currentTime);
+    }
+  }
+
+  private pickNonRepeating(pool: SoundKey[], kind: Грязь): SoundKey {
+    const last = kind === 'пыль' ? this.lastDustIndex : this.lastSlimeIndex;
+    let next = Math.floor(Math.random() * pool.length);
+    if (pool.length > 1 && next === last) {
+      next = (next + 1 + Math.floor(Math.random() * (pool.length - 1))) % pool.length;
+    }
+    if (kind === 'пыль') this.lastDustIndex = next;
+    else this.lastSlimeIndex = next;
+    return pool[next];
+  }
+
+  playScrub(dirt: Грязь, speedFactor = 1, isCleanSurface = false) {
+    if (!this.enabled) return;
+    const nowMs = performance.now();
+    const clampedSpeed = Math.max(0.35, Math.min(1.3, speedFactor));
+    const cooldown = 185 - (clampedSpeed - 0.35) * 60;
+    if (nowMs - this.lastScrubAt < cooldown) return;
+    this.lastScrubAt = nowMs;
+
+    this.unlockAndPreload();
+    const ctx = this.ctx;
+    const out = this.outputNode;
+    if (!ctx || !out) return;
+
+    const key = this.pickNonRepeating(dirt === 'пыль' ? DUST_KEYS : SLIME_KEYS, dirt);
+    const buffer = this.buffers.get(key);
+    if (!buffer) {
+      void this.loadBuffer(key);
+      return;
+    }
+
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    const speedPitch = 0.90 + clampedSpeed * 0.14;
+    const randomPitch = 0.88 + Math.random() * 0.26;
+    source.playbackRate.value = speedPitch * randomPitch * (isCleanSurface ? 1.05 : 1);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    const baseCutoff = isCleanSurface ? 2200 : (dirt === 'пыль' ? 6600 : 3800);
+    filter.frequency.value = baseCutoff * (0.78 + Math.random() * 0.47);
+
+    const gain = ctx.createGain();
+    const randomGain = 0.85 + Math.random() * 0.30;
+    const baseVolume = (isCleanSurface ? 0.22 : 0.46) * (0.75 + clampedSpeed * 0.25) * randomGain;
+    const now = ctx.currentTime;
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(baseVolume, now + 0.018);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + Math.min(buffer.duration, 0.36));
+
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(out);
+
+    const entry = { gain, source };
+    this.activeScrubNodes.add(entry);
+    source.onended = () => { this.activeScrubNodes.delete(entry); };
+    source.start(now);
+    source.stop(now + Math.min(buffer.duration, 0.34));
+  }
+
+  stopScrub() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    this.activeScrubNodes.forEach(({ gain, source }) => {
+      try {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setValueAtTime(Math.max(0.001, gain.gain.value), now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+        source.stop(now + 0.065);
+      } catch {
+        // Игнорируем уже остановившийся источник.
+      }
+    });
+    this.activeScrubNodes.clear();
+  }
+
+  private playOneShot(key: SoundKey, volume: number, onEnded?: () => void) {
+    if (!this.enabled) return;
+    this.unlockAndPreload();
+    const ctx = this.ctx;
+    const out = this.outputNode;
+    if (!ctx || !out) return;
+
+    const trigger = (buffer: AudioBuffer | null) => {
+      if (!buffer || !this.enabled || !this.ctx || !this.outputNode) return;
+      const source = this.ctx.createBufferSource();
+      source.buffer = buffer;
+      const gain = this.ctx.createGain();
+      gain.gain.value = volume;
+      source.connect(gain);
+      gain.connect(this.outputNode);
+      if (onEnded) source.onended = onEnded;
+      source.start();
+    };
+
+    const cached = this.buffers.get(key);
+    if (cached) trigger(cached);
+    else void this.loadBuffer(key).then(trigger);
+  }
+
+  playFinish(modelId?: string) {
+    this.stopScrub();
+    const epoch = ++this.finishEpoch;
+    if (modelId === 'camera') void this.loadBuffer('camera-wind');
+    this.playOneShot('finish', 0.72, () => {
+      if (modelId === 'camera' && this.enabled && this.finishEpoch === epoch) {
+        this.playOneShot('camera-wind', 0.65);
+      }
+    });
+  }
+
+  playSwitch() {
+    this.finishEpoch++;
+    this.stopScrub();
+    this.playOneShot('switch', 0.32);
+  }
+
+  playUiClick() {
+    this.playOneShot('ui-click', 0.42);
+  }
+}
+
+export const soundEngine = new SoundEngine();

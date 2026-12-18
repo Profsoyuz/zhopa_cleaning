@@ -8,25 +8,51 @@ import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
-import { палитры, type ModelConfig, type Палитра } from './models';
+import { палитры, ПОРОГ_ЗАВЕРШЕНИЯ, type ModelConfig, type Палитра } from './models';
 import { наложитьГрязь, обновитьГрязь, установитьЗавершение, type Грязь } from './dirtShader';
 import { восстановитьМаску, сохранитьМаскуМодели, сброситьМаскиМодели } from './cleaningStore';
+import { soundEngine } from './soundEngine';
 
-type Настройки = { модель: ModelConfig; грязь: Грязь; радиус: number; палитра: Палитра; стилизация: boolean; эффекты: boolean; сброс: number; завершено: boolean };
+type Настройки = { модель: ModelConfig; грязь: Грязь; радиус: number; палитра: Палитра; стилизация: boolean; эффекты: boolean; сброс: number; завершено: boolean; тестПрогресса?: { value: number; seq: number } | null };
 type Props = Настройки & { onProgress: (value: number) => void };
 type Пробник = { point: THREE.Vector3; normal: THREE.Vector3; uv: THREE.Vector2; meshIndex: number; cleaned: boolean };
 type Излучатель = { current: ((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь) => void) | null };
 
-function создатьUVОчистки(geometry: THREE.BufferGeometry) {
+function нарисоватьМазокМаски(mesh: THREE.Object3D, uv: THREE.Vector2, radius: number, solid = false) {
+  const data = mesh.userData;
+  const context = data.cleanContext as CanvasRenderingContext2D | undefined;
+  const canvas = data.cleanCanvas as HTMLCanvasElement | undefined;
+  if (!context || !canvas) return;
+  const px = uv.x * canvas.width;
+  const py = (1 - uv.y) * canvas.height;
+  const brushRadius = Math.max(5, (radius / 2.25) * 0.58 * canvas.width);
+  const usesAtlas = Boolean(data.cleanUsesAtlas);
+  const radiusX = Math.max(2, usesAtlas ? brushRadius / 3 : brushRadius * 0.45);
+  const radiusY = Math.max(2, usesAtlas ? brushRadius / 2 : brushRadius * 0.45);
+  context.save();
+  context.translate(px, py);
+  context.scale(radiusX, radiusY);
+  const gradient = context.createRadialGradient(0, 0, 0, 0, 0, 1);
+  gradient.addColorStop(0, solid ? 'rgba(255,255,255,1)' : 'rgba(255,255,255,0.38)');
+  gradient.addColorStop(solid ? 0.75 : 0.68, solid ? 'rgba(255,255,255,0.95)' : 'rgba(255,255,255,0.26)');
+  gradient.addColorStop(1, 'rgba(255,255,255,0)');
+  context.fillStyle = gradient;
+  context.beginPath();
+  context.arc(0, 0, 1, 0, Math.PI * 2);
+  context.fill();
+  context.restore();
+}
+
+function создатьUVОчистки(geometry: THREE.BufferGeometry): boolean {
   const sourceUv = geometry.getAttribute('uv');
   if (sourceUv) {
     // Используем UV-развёртку модели: она разделяет внешние и внутренние
     // поверхности по отдельным островам и совпадает с координатами текстуры.
     geometry.setAttribute('cleanUv', sourceUv.clone());
-    return;
+    return false;
   }
   const positions = geometry.getAttribute('position');
-  if (!positions) return;
+  if (!positions) return true;
   if (geometry.index) geometry.setIndex(null);
   geometry.computeBoundingBox();
   const box = geometry.boundingBox!;
@@ -57,6 +83,7 @@ function создатьUVОчистки(geometry: THREE.BufferGeometry) {
     }
   }
   geometry.setAttribute('cleanUv', new THREE.BufferAttribute(uv, 2));
+  return true;
 }
 
 function получитьUVОчистки(hit: THREE.Intersection): THREE.Vector2 | null {
@@ -107,7 +134,7 @@ function развернутьГраниНаружу(geometry: THREE.BufferGeomet
 function ЧастицыГрязи({ emitter }: { emitter: Излучатель }) {
   const { invalidate } = useThree();
   const points = useRef<THREE.Points>(null);
-  const capacity = 72;
+  const capacity = 140;
   const positions = useMemo(() => new Float32Array(capacity * 3), []);
   const colors = useMemo(() => new Float32Array(capacity * 3), []);
   const particles = useMemo(() => Array.from({ length: capacity }, () => ({ velocity: new THREE.Vector3(), life: 0, maxLife: 1 })), []);
@@ -124,25 +151,28 @@ function ЧастицыГрязи({ emitter }: { emitter: Излучатель }
   const material = useMemo(() => {
     const canvas = document.createElement('canvas'); canvas.width = 32; canvas.height = 32;
     const ctx = canvas.getContext('2d')!;
-    const gradient = ctx.createRadialGradient(16, 16, 1, 16, 16, 15);
-    gradient.addColorStop(0, 'rgba(255,255,255,1)'); gradient.addColorStop(0.55, 'rgba(255,255,255,0.9)'); gradient.addColorStop(1, 'rgba(255,255,255,0)');
+    const gradient = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+    gradient.addColorStop(0, 'rgba(255,255,255,0.75)');
+    gradient.addColorStop(0.4, 'rgba(255,255,255,0.42)');
+    gradient.addColorStop(0.75, 'rgba(255,255,255,0.12)');
+    gradient.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = gradient; ctx.fillRect(0, 0, 32, 32);
     const map = new THREE.CanvasTexture(canvas); map.colorSpace = THREE.SRGBColorSpace;
-    return new THREE.PointsMaterial({ size: 0.055, sizeAttenuation: true, map, transparent: true, alphaTest: 0.02, opacity: 0.82, vertexColors: true, depthWrite: false, blending: THREE.NormalBlending });
+    return new THREE.PointsMaterial({ size: 0.145, sizeAttenuation: true, map, transparent: true, alphaTest: 0.01, opacity: 0.52, vertexColors: true, depthWrite: false, blending: THREE.NormalBlending });
   }, []);
 
   useEffect(() => {
     emitter.current = (point, normal, dirt) => {
-      for (let j = 0; j < 2; j++) {
+      for (let j = 0; j < 4; j++) {
         const index = cursor.current++ % capacity;
         const particle = particles[index];
         const offset = index * 3;
-        positions[offset] = point.x + normal.x * 0.025;
-        positions[offset + 1] = point.y + normal.y * 0.025;
-        positions[offset + 2] = point.z + normal.z * 0.025;
-        particle.velocity.copy(normal).multiplyScalar(0.18 + Math.random() * 0.24).add(new THREE.Vector3((Math.random() - 0.5) * 0.23, Math.random() * 0.2, (Math.random() - 0.5) * 0.23));
-        particle.maxLife = particle.life = 0.35 + Math.random() * 0.35;
-        const color = dirt === 'слизь' ? new THREE.Color().setHSL(0.23 + Math.random() * 0.08, 0.35, 0.38 + Math.random() * 0.18) : new THREE.Color().setHSL(0.09, 0.2, 0.61 + Math.random() * 0.14);
+        positions[offset] = point.x + normal.x * 0.03 + (Math.random() - 0.5) * 0.08;
+        positions[offset + 1] = point.y + normal.y * 0.03 + (Math.random() - 0.5) * 0.08;
+        positions[offset + 2] = point.z + normal.z * 0.03 + (Math.random() - 0.5) * 0.08;
+        particle.velocity.copy(normal).multiplyScalar(0.12 + Math.random() * 0.18).add(new THREE.Vector3((Math.random() - 0.5) * 0.34, 0.06 + Math.random() * 0.18, (Math.random() - 0.5) * 0.34));
+        particle.maxLife = particle.life = 0.45 + Math.random() * 0.45;
+        const color = dirt === 'слизь' ? new THREE.Color().setHSL(0.25 + Math.random() * 0.07, 0.28, 0.52 + Math.random() * 0.16) : new THREE.Color().setHSL(0.10, 0.18, 0.76 + Math.random() * 0.12);
         colors[offset] = color.r; colors[offset + 1] = color.g; colors[offset + 2] = color.b;
       }
       (geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
@@ -169,7 +199,8 @@ function ЧастицыГрязи({ emitter }: { emitter: Излучатель }
       positions[offset] += particle.velocity.x * delta;
       positions[offset + 1] += particle.velocity.y * delta;
       positions[offset + 2] += particle.velocity.z * delta;
-      particle.velocity.y -= delta * 0.42;
+      particle.velocity.multiplyScalar(Math.max(0.85, 1 - delta * 1.4));
+      particle.velocity.y -= delta * 0.12;
       const fade = Math.max(0, particle.life / particle.maxLife);
       colors[offset] *= fade; colors[offset + 1] *= fade; colors[offset + 2] *= fade;
     }
@@ -237,6 +268,7 @@ function ЗагрузитьМодель({ config, onReady }: { config: ModelConf
     };
     const готово = (root: THREE.Object3D) => {
       if (отменено) { очиститьОбъект(root); return; }
+      root.userData.cleanModelId = config.id;
       root.updateMatrixWorld(true);
       const bounds = new THREE.Box3().setFromObject(root);
       const size = bounds.getSize(new THREE.Vector3());
@@ -254,7 +286,7 @@ function ЗагрузитьМодель({ config, onReady }: { config: ModelConf
           geometry = child.geometry;
         }
         if (config.id === 'camera') развернутьГраниНаружу(child.geometry);
-        создатьUVОчистки(child.geometry);
+        child.userData.cleanUsesAtlas = создатьUVОчистки(child.geometry);
         if (!geometry.getAttribute('uv')) {
           const positions = geometry.getAttribute('position');
           const bounds = new THREE.Box3().setFromBufferAttribute(positions as THREE.BufferAttribute);
@@ -345,6 +377,8 @@ function Управление({ root, настройки, onProgress, emitter }:
   const lastUv = useRef<THREE.Vector2 | null>(null);
   const lastMesh = useRef<THREE.Object3D | null>(null);
   const previousReset = useRef(настройки.сброс);
+  const previousTestSeq = useRef(0);
+  const completedModels = useRef(new Set<string>());
   const latest = useRef({ ...настройки, onProgress });
   latest.current = { ...настройки, onProgress };
 
@@ -369,11 +403,12 @@ function Управление({ root, настройки, onProgress, emitter }:
       const canvas = mesh.userData.cleanCanvas as HTMLCanvasElement;
       const x = Math.max(0, Math.min(canvas.width - 1, Math.floor(probe.uv.x * canvas.width)));
       const y = Math.max(0, Math.min(canvas.height - 1, Math.floor((1 - probe.uv.y) * canvas.height)));
-      probe.cleaned = pixels[(y * canvas.width + x) * 4] > 127;
+      probe.cleaned = pixels[(y * canvas.width + x) * 4] >= 140;
     });
     cleanedCount.current = probes.current.filter((probe) => probe.cleaned).length;
     обновитьГрязь(newMats, настройки.грязь, настройки.стилизация);
-    const restoredProgress = probes.current.length ? Math.min(95, Math.round(cleanedCount.current / probes.current.length * 100)) : 0;
+    const restoredProgress = probes.current.length ? Math.min(ПОРОГ_ЗАВЕРШЕНИЯ, Math.round(cleanedCount.current / probes.current.length * 100)) : 0;
+    if (restoredProgress >= ПОРОГ_ЗАВЕРШЕНИЯ) completedModels.current.add(настройки.модель.id);
     latest.current.onProgress(restoredProgress);
     return () => { mats.current = []; };
   }, [root, настройки.модель.id]);
@@ -383,13 +418,19 @@ function Управление({ root, настройки, onProgress, emitter }:
   }, [настройки.грязь, настройки.радиус, настройки.стилизация]);
 
   useEffect(() => {
+    if (!root) return;
     установитьЗавершение(mats.current, настройки.завершено);
+    if (настройки.завершено && !completedModels.current.has(настройки.модель.id)) {
+      completedModels.current.add(настройки.модель.id);
+      soundEngine.playFinish(настройки.модель.id);
+    }
     invalidate();
-  }, [настройки.завершено, invalidate]);
+  }, [root, настройки.завершено, настройки.модель.id, invalidate]);
 
   useEffect(() => {
     if (previousReset.current !== настройки.сброс) {
       previousReset.current = настройки.сброс;
+      completedModels.current.delete(настройки.модель.id);
       root?.traverse((item) => {
         if (!(item instanceof THREE.Mesh)) return;
         const context = item.userData.cleanContext as CanvasRenderingContext2D | undefined;
@@ -405,6 +446,78 @@ function Управление({ root, настройки, onProgress, emitter }:
   }, [настройки.сброс, настройки.радиус, настройки.грязь, настройки.стилизация, onProgress]);
 
   useEffect(() => {
+    const target = настройки.тестПрогресса;
+    if (!root || !target || target.seq === previousTestSeq.current) return;
+    previousTestSeq.current = target.seq;
+
+    const meshes = new Map<number, THREE.Mesh>();
+    root.traverse((item) => {
+      if (!(item instanceof THREE.Mesh)) return;
+      const meshIndex = item.userData.cleanMeshIndex as number | undefined;
+      const context = item.userData.cleanContext as CanvasRenderingContext2D | undefined;
+      const canvas = item.userData.cleanCanvas as HTMLCanvasElement | undefined;
+      if (meshIndex !== undefined) meshes.set(meshIndex, item);
+      if (context && canvas) {
+        context.fillStyle = '#000';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+      }
+    });
+    сброситьМаскиМодели(настройки.модель.id);
+    probes.current.forEach((probe) => { probe.cleaned = false; });
+    cleanedCount.current = 0;
+
+    const total = probes.current.length;
+    const targetCount = Math.round((Math.max(0, Math.min(ПОРОГ_ЗАВЕРШЕНИЯ, target.value)) / 100) * total);
+    if (target.value < ПОРОГ_ЗАВЕРШЕНИЯ) completedModels.current.delete(настройки.модель.id);
+    const ordered = probes.current
+      .map((probe, idx) => ({ idx, key: probe.point.x + probe.point.y * 0.35 + probe.point.z * 0.25 }))
+      .sort((a, b) => a.key - b.key)
+      .map((entry) => entry.idx);
+
+    const rescanAll = () => {
+      const pixelsByMesh = new Map<number, { data: Uint8ClampedArray; width: number; height: number }>();
+      meshes.forEach((mesh, meshIndex) => {
+        const canvas = mesh.userData.cleanCanvas as HTMLCanvasElement | undefined;
+        const context = mesh.userData.cleanContext as CanvasRenderingContext2D | undefined;
+        if (canvas && context) pixelsByMesh.set(meshIndex, { data: context.getImageData(0, 0, canvas.width, canvas.height).data, width: canvas.width, height: canvas.height });
+      });
+      let count = 0;
+      for (const probe of probes.current) {
+        const mask = pixelsByMesh.get(probe.meshIndex);
+        if (!mask) continue;
+        const x = Math.max(0, Math.min(mask.width - 1, Math.floor(probe.uv.x * mask.width)));
+        const y = Math.max(0, Math.min(mask.height - 1, Math.floor((1 - probe.uv.y) * mask.height)));
+        probe.cleaned = mask.data[(y * mask.width + x) * 4] >= 140;
+        if (probe.cleaned) count++;
+      }
+      cleanedCount.current = count;
+    };
+
+    for (let pass = 0; pass < 8 && cleanedCount.current < targetCount; pass++) {
+      let quota = Math.max(1, Math.ceil((targetCount - cleanedCount.current) * 0.55));
+      for (const idx of ordered) {
+        if (quota <= 0) break;
+        const probe = probes.current[idx];
+        if (probe.cleaned) continue;
+        const mesh = meshes.get(probe.meshIndex);
+        if (!mesh) continue;
+        нарисоватьМазокМаски(mesh, probe.uv, 0.11, true);
+        quota--;
+      }
+      rescanAll();
+    }
+
+    meshes.forEach((mesh) => {
+      (mesh.userData.cleanMask as THREE.Texture).needsUpdate = true;
+      сохранитьМаскуМодели(настройки.модель.id, mesh);
+    });
+    const actualProgress = total ? Math.min(ПОРОГ_ЗАВЕРШЕНИЯ, Math.round(cleanedCount.current / total * 100)) : 0;
+    обновитьГрязь(mats.current, настройки.грязь, настройки.стилизация);
+    latest.current.onProgress(actualProgress);
+    invalidate();
+  }, [root, настройки.тестПрогресса, настройки.модель.id, настройки.грязь, настройки.стилизация, invalidate]);
+
+  useEffect(() => {
     const element = gl.domElement;
     const raycaster = new THREE.Raycaster();
     const mouse = new THREE.Vector2();
@@ -413,20 +526,36 @@ function Управление({ root, настройки, onProgress, emitter }:
     let lastParticleTime = 0;
     const touchedMeshes = new Set<THREE.Object3D>();
     let strokeModelId = latest.current.модель.id;
-    const paint = (mesh: THREE.Object3D, uv: THREE.Vector2, radius: number) => {
-      const data = mesh.userData;
-      const context = data.cleanContext as CanvasRenderingContext2D | undefined;
-      const canvas = data.cleanCanvas as HTMLCanvasElement | undefined;
-      if (!context || !canvas) return;
-      const px = uv.x * canvas.width, py = (1 - uv.y) * canvas.height;
-      const brushRadius = Math.max(5, (radius / 2.25) * 0.58 * canvas.width);
-      const radiusX = Math.max(2, brushRadius / 3), radiusY = Math.max(2, brushRadius / 2);
-      context.save(); context.translate(px, py); context.scale(radiusX, radiusY);
-      const gradient = context.createRadialGradient(0, 0, 0, 0, 0, 1);
-      gradient.addColorStop(0, 'rgba(255,255,255,1)'); gradient.addColorStop(0.72, 'rgba(255,255,255,0.92)'); gradient.addColorStop(1, 'rgba(255,255,255,0)');
-      context.fillStyle = gradient; context.beginPath(); context.arc(0, 0, 1, 0, Math.PI * 2); context.fill(); context.restore();
+    const pendingProbeMeshes = new Set<THREE.Object3D>();
+    const syncProbeProgress = (forceReport = false) => {
+      if (!pendingProbeMeshes.size) return;
+      const pixelsByMesh = new Map<number, { data: Uint8ClampedArray; width: number; height: number }>();
+      pendingProbeMeshes.forEach((mesh) => {
+        const meshIndex = mesh.userData.cleanMeshIndex as number | undefined;
+        const canvas = mesh.userData.cleanCanvas as HTMLCanvasElement | undefined;
+        const context = mesh.userData.cleanContext as CanvasRenderingContext2D | undefined;
+        if (meshIndex === undefined || !canvas || !context) return;
+        pixelsByMesh.set(meshIndex, { data: context.getImageData(0, 0, canvas.width, canvas.height).data, width: canvas.width, height: canvas.height });
+      });
+      pendingProbeMeshes.clear();
+      for (const probe of probes.current) {
+        if (probe.cleaned) continue;
+        const mask = pixelsByMesh.get(probe.meshIndex);
+        if (!mask) continue;
+        const x = Math.max(0, Math.min(mask.width - 1, Math.floor(probe.uv.x * mask.width)));
+        const y = Math.max(0, Math.min(mask.height - 1, Math.floor((1 - probe.uv.y) * mask.height)));
+        if (mask.data[(y * mask.width + x) * 4] >= 140) {
+          probe.cleaned = true;
+          cleanedCount.current++;
+        }
+      }
+      const progress = probes.current.length ? Math.min(ПОРОГ_ЗАВЕРШЕНИЯ, Math.round(cleanedCount.current / probes.current.length * 100)) : 0;
+      if (forceReport || progress >= ПОРОГ_ЗАВЕРШЕНИЯ - 2 || performance.now() - lastProgressUpdate > 120) {
+        lastProgressUpdate = performance.now();
+        latest.current.onProgress(progress);
+      }
     };
-    const dab = (event: PointerEvent) => {
+    const dab = (event: PointerEvent, initial = false) => {
       if (!root || latest.current.завершено) return;
       const rect = element.getBoundingClientRect();
       mouse.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
@@ -435,49 +564,71 @@ function Управление({ root, настройки, onProgress, emitter }:
       const cleanUv = hit ? получитьUVОчистки(hit) : null;
       if (!hit || !hit.face || !cleanUv) { lastDab.current = null; lastUv.current = null; lastMesh.current = null; return; }
       const worldPoint = hit.point.clone();
+      const radius = latest.current.радиус;
+      const spacing = radius * 0.42;
+      const previous = lastDab.current;
+      const distance = previous ? previous.distanceTo(worldPoint) : 0;
+      if (!initial && previous && lastMesh.current === hit.object && distance < spacing) return;
+
       touchedMeshes.add(hit.object);
+      pendingProbeMeshes.add(hit.object);
       const worldNormal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
       const now = performance.now();
-      if (now - lastParticleTime > 48) { emitter.current?.(worldPoint, worldNormal, latest.current.грязь); lastParticleTime = now; }
-      const radius = latest.current.радиус;
-      const previous = lastDab.current;
-      const sameChart = lastUv.current && Math.floor(lastUv.current.x * 3) === Math.floor(cleanUv.x * 3) && Math.floor(lastUv.current.y * 2) === Math.floor(cleanUv.y * 2);
-      const previousUv = lastMesh.current === hit.object && sameChart ? lastUv.current : null;
-      const distance = previous ? previous.distanceTo(worldPoint) : 0;
-      const steps = previousUv ? Math.max(1, Math.ceil(distance / (radius * 0.32))) : 1;
-      for (let i = 1; i <= steps; i++) {
-        const point = previous ? previous.clone().lerp(worldPoint, i / steps) : worldPoint.clone();
-        const uv = previousUv ? previousUv.clone().lerp(cleanUv, i / steps) : cleanUv.clone();
-        paint(hit.object, uv, radius);
-        for (const probe of probes.current) {
-          if (!probe.cleaned && probe.meshIndex === (hit.object.userData.cleanMeshIndex as number) && probe.point.distanceToSquared(point) <= radius * radius && probe.normal.dot(worldNormal) > 0.3) {
-            probe.cleaned = true;
-            cleanedCount.current++;
-          }
-        }
+      if (now - lastParticleTime > 28) { emitter.current?.(worldPoint, worldNormal, latest.current.грязь); lastParticleTime = now; }
+
+      const canvas = hit.object.userData.cleanCanvas as HTMLCanvasElement | undefined;
+      const context = hit.object.userData.cleanContext as CanvasRenderingContext2D | undefined;
+      let isCleanSpot = false;
+      if (canvas && context) {
+        const px = Math.max(0, Math.min(canvas.width - 1, Math.floor(cleanUv.x * canvas.width)));
+        const py = Math.max(0, Math.min(canvas.height - 1, Math.floor((1 - cleanUv.y) * canvas.height)));
+        isCleanSpot = context.getImageData(px, py, 1, 1).data[0] >= 140;
       }
+      const speedFactor = initial ? 0.75 : Math.min(1.3, distance / Math.max(spacing, 0.01));
+      soundEngine.playScrub(latest.current.грязь, speedFactor, isCleanSpot);
+
+      const usesAtlas = Boolean(hit.object.userData.cleanUsesAtlas);
+      const sameRegion = lastUv.current && (usesAtlas
+        ? Math.floor(lastUv.current.x * 3) === Math.floor(cleanUv.x * 3) && Math.floor(lastUv.current.y * 2) === Math.floor(cleanUv.y * 2)
+        : lastUv.current.distanceTo(cleanUv) <= 0.18);
+      const previousUv = lastMesh.current === hit.object && sameRegion ? lastUv.current : null;
+
+      if (previous && previousUv && distance >= spacing) {
+        const steps = Math.min(24, Math.floor(distance / spacing));
+        for (let i = 1; i <= steps; i++) {
+          const t = (i * spacing) / distance;
+          const uv = previousUv.clone().lerp(cleanUv, t);
+          нарисоватьМазокМаски(hit.object, uv, radius);
+        }
+        const usedRatio = (steps * spacing) / distance;
+        lastDab.current = previous.clone().lerp(worldPoint, usedRatio);
+        lastUv.current = previousUv.clone().lerp(cleanUv, usedRatio);
+      } else {
+        нарисоватьМазокМаски(hit.object, cleanUv, radius);
+        lastDab.current = worldPoint;
+        lastUv.current = cleanUv.clone();
+      }
+      lastMesh.current = hit.object;
       (hit.object.userData.cleanMask as THREE.Texture).needsUpdate = true;
       invalidate();
-      lastDab.current = worldPoint;
-      lastUv.current = cleanUv.clone();
-      lastMesh.current = hit.object;
-      const progress = probes.current.length ? Math.min(95, Math.round(cleanedCount.current / probes.current.length * 100)) : 0;
-      if (now - lastProgressUpdate > 90 || progress >= 93) {
-        lastProgressUpdate = now;
-        latest.current.onProgress(progress);
-      }
+      if (now - lastProgressUpdate > 120) syncProbeProgress();
     };
-    const down = (event: PointerEvent) => { if (event.button === 0) { active = true; strokeModelId = latest.current.модель.id; touchedMeshes.clear(); lastDab.current = null; lastUv.current = null; lastMesh.current = null; dab(event); element.setPointerCapture?.(event.pointerId); } };
-    const move = (event: PointerEvent) => { if (active && (event.buttons & 1) !== 0) dab(event); };
+    const down = (event: PointerEvent) => { if (event.button === 0) { soundEngine.unlockAndPreload(); active = true; strokeModelId = latest.current.модель.id; touchedMeshes.clear(); lastDab.current = null; lastUv.current = null; lastMesh.current = null; dab(event, true); element.setPointerCapture?.(event.pointerId); } };
+    const move = (event: PointerEvent) => { if (active && (event.buttons & 1) !== 0) dab(event, false); };
     const up = () => {
-      if (active) touchedMeshes.forEach((mesh) => сохранитьМаскуМодели(strokeModelId, mesh));
+      soundEngine.stopScrub();
+      if (active) {
+        syncProbeProgress(true);
+        touchedMeshes.forEach((mesh) => сохранитьМаскуМодели(strokeModelId, mesh));
+      }
       touchedMeshes.clear();
+      pendingProbeMeshes.clear();
       active = false; lastDab.current = null; lastUv.current = null; lastMesh.current = null;
     };
     const context = (event: Event) => event.preventDefault();
     element.addEventListener('pointerdown', down); element.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up); element.addEventListener('contextmenu', context);
-    return () => { element.removeEventListener('pointerdown', down); element.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); element.removeEventListener('contextmenu', context); };
+    window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up); element.addEventListener('contextmenu', context);
+    return () => { soundEngine.stopScrub(); element.removeEventListener('pointerdown', down); element.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); element.removeEventListener('contextmenu', context); };
   }, [gl, camera, root, emitter, invalidate]);
 
   useEffect(() => { scene.background = new THREE.Color(палитры[настройки.палитра].фон); }, [scene, настройки.палитра]);
@@ -568,21 +719,24 @@ export function ModelScene(props: Props) {
   const emitter = useRef<((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь) => void) | null>(null);
   const controls = useRef<OrbitControlsImpl | null>(null);
   const modelReady = useMemo(() => (r: THREE.Object3D | null) => setRoot(r), []);
+  const activeRoot = root && root.userData.cleanModelId === props.модель.id ? root : null;
   const bg = палитры[props.палитра].фон;
   return <Canvas className="game-canvas" frameloop="demand" camera={{ position: [0, 0, 4.6], fov: 38, near: 0.1, far: 30 }} dpr={[1, 1.1]} gl={{ antialias: true, alpha: false }} onCreated={({ gl }) => { gl.outputColorSpace = THREE.SRGBColorSpace; gl.toneMapping = THREE.NoToneMapping; }}>
     <color attach="background" args={[bg]} />
-    <ambientLight intensity={props.эффекты ? 0.95 : 0.42} color="#fff2df" />
-    <hemisphereLight color="#fff4df" groundColor="#b79a78" intensity={props.эффекты ? 0.9 : 0.28} />
-    <directionalLight position={[3, 5, 4]} intensity={props.эффекты ? 1.75 : 0.75} color="#fff0d1" />
-    <directionalLight position={[0, -3, 4]} intensity={props.эффекты ? 1.25 : 0.12} color="#ffd3a0" />
-    <directionalLight position={[-4, 1, -2]} intensity={props.эффекты ? 0.72 : 0.2} color="#a4b9a0" />
+    <ambientLight intensity={props.эффекты ? 1.15 : 0.72} color="#fff5e6" />
+    <hemisphereLight color="#fff6e8" groundColor="#ded6c4" intensity={props.эффекты ? 1.15 : 0.6} />
+    <directionalLight position={[3, 5, 4]} intensity={props.эффекты ? 1.65 : 0.85} color="#fff2d6" />
+    <directionalLight position={[0, -4, 4]} intensity={props.эффекты ? 1.2 : 0.45} color="#ffe2ba" />
+    <directionalLight position={[-4, 1, -2]} intensity={props.эффекты ? 0.95 : 0.45} color="#d0e0cc" />
+    <directionalLight position={[-2, -4, -4]} intensity={props.эффекты ? 1.1 : 0.45} color="#f5e6cf" />
+    <directionalLight position={[4, -1, -3]} intensity={props.эффекты ? 0.85 : 0.35} color="#e8efe2" />
     <Suspense fallback={null}>
       <ЗагрузитьМодель config={props.модель} onReady={modelReady} />
-      <Управление root={root} настройки={props} onProgress={props.onProgress} emitter={emitter} />
+      <Управление root={activeRoot} настройки={props} onProgress={props.onProgress} emitter={emitter} />
       <ЧастицыГрязи emitter={emitter} />
     </Suspense>
     <OrbitControls ref={controls} makeDefault enablePan={false} minDistance={2.6} maxDistance={8} minPolarAngle={0.1} maxPolarAngle={Math.PI - 0.1} rotateSpeed={0.7} zoomSpeed={0.65} mouseButtons={{ LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }} />
-    <ВступительныйОблёт готово={!!root} завершено={props.завершено} модельId={props.модель.id} controlsRef={controls} />
+    <ВступительныйОблёт готово={!!activeRoot} завершено={props.завершено} модельId={props.модель.id} controlsRef={controls} />
     {props.эффекты && <EffectComposer multisampling={0}><Bloom intensity={0.22} luminanceThreshold={0.85} mipmapBlur /><Vignette eskil={false} offset={0.24} darkness={0.18} /></EffectComposer>}
   </Canvas>;
 }

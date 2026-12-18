@@ -1,4 +1,5 @@
 export type ModelFormat = 'obj' | 'fbx' | 'gltf';
+export const ПОРОГ_ЗАВЕРШЕНИЯ = 90;
 export type ModelConfig = { id: string; title: string; subtitle: string; format: ModelFormat; url: string; scale: number; texture?: string; cleanTexture?: string; materialFile?: string };
 
 const publicFile = (path: string) => `${import.meta.env.BASE_URL}${path.replace(/^\/+/, '')}`;

@@ -39,15 +39,24 @@ float smoothNoise(vec3 p) {
 `);
     shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
 float dirtPattern = smoothNoise(vWorldPoint * (uDirtKind == 0 ? 5.5 : 8.0));
-float dirtMask = smoothstep(0.38, 0.72, dirtPattern) * (uDirtKind == 0 ? 0.62 : 0.5);
-float cleaned = max(texture2D(uCleanMask, vCleanUv).r, float(uForceClean));
-dirtMask *= (1.0 - cleaned);
+float gritPattern = smoothNoise(vWorldPoint * (uDirtKind == 0 ? 18.0 : 24.0));
+float rawCleaned = texture2D(uCleanMask, vCleanUv).r;
+float cleanProgress = smoothstep(0.03, 0.78, rawCleaned);
+float resistance = gritPattern * 0.16;
+float cleaned = uForceClean == 1 ? 1.0 : smoothstep(resistance, resistance + 0.65, cleanProgress);
+float dirtMask = 0.0;
 if (uHasCleanTexture == 1) {
-  dirtMask = 0.0;
 #ifdef USE_MAP
   vec3 cleanColor = texture2D(uCleanTexture, vMapUv).rgb;
   diffuseColor.rgb = mix(diffuseColor.rgb, cleanColor, cleaned);
 #endif
+} else {
+  float dirtStrength = smoothstep(0.22, 0.72, dirtPattern);
+  float dirtFilm = (uDirtKind == 0 ? 0.28 : 0.22) + dirtStrength * (uDirtKind == 0 ? 0.64 : 0.54);
+  float procProgress = smoothstep(0.04, 0.82, rawCleaned);
+  float procResistance = mix(gritPattern * 0.14, 0.12 + gritPattern * 0.16, dirtStrength);
+  float procCleaned = uForceClean == 1 ? 1.0 : smoothstep(procResistance, procResistance + 0.55, procProgress);
+  dirtMask = dirtFilm * (1.0 - procCleaned);
 }
 vec3 dirtTint = uDirtKind == 0 ? vec3(0.19, 0.28, 0.16) : vec3(0.47, 0.39, 0.29);
 diffuseColor.rgb = mix(diffuseColor.rgb, dirtTint, dirtMask);
@@ -56,7 +65,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(grayTone, diffuseColor.rgb, 1.3) * 
 `);
     shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.22, dirtMask * (uDirtKind == 0 ? 1.0 : 0.0));');
   };
-  copy.customProgramCacheKey = () => `болотная-грязь-${dirt}-${cleanTexture ? 'с-текстурой-очистки' : 'обычная'}`;
+  copy.customProgramCacheKey = () => `болотная-грязь-v6-${dirt}-${cleanTexture ? 'с-текстурой-очистки' : 'обычная'}`;
   (copy as THREE.Material & { userData: Record<string, unknown> }).userData.cleanUniforms = uniforms;
   return copy;
 }

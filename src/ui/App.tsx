@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ModelScene } from '../game/ModelScene';
-import { models, палитры, type Палитра } from '../game/models';
+import { models, палитры, ПОРОГ_ЗАВЕРШЕНИЯ, type Палитра } from '../game/models';
 import type { Грязь } from '../game/dirtShader';
+import { soundEngine } from '../game/soundEngine';
 
 function КурсорКисти({ radius }: { radius: number }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -23,25 +24,51 @@ function КурсорКисти({ radius }: { radius: number }) {
 export default function App() {
   const [modelIndex, setModelIndex] = useState(0);
   const [dirt, setDirt] = useState<Грязь>('слизь');
-  const [radius, setRadius] = useState(0.15);
+  const [radius, setRadius] = useState(0.38);
   const [palette, setPalette] = useState<Палитра>('тростник');
   const [styled, setStyled] = useState(true);
   const [effects, setEffects] = useState(true);
+  const [soundEnabled, setSoundEnabled] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reset, setReset] = useState(0);
   const [progress, setProgress] = useState(0);
+  const [testPercentInput, setTestPercentInput] = useState('80');
+  const [testTarget, setTestTarget] = useState<{ value: number; seq: number } | null>(null);
+  const debugMode = useMemo(() => new URLSearchParams(window.location.search).has('debug'), []);
   const progressByModel = useRef<Record<string, number>>({});
   const model = models[modelIndex];
   const onProgress = useCallback((value: number) => {
-    const cleaned = Math.max(0, Math.min(95, value));
+    const cleaned = Math.max(0, Math.min(ПОРОГ_ЗАВЕРШЕНИЯ, value));
     progressByModel.current[model.id] = cleaned;
     setProgress(cleaned);
   }, [model.id]);
-  const settings = useMemo(() => ({ модель: model, грязь: dirt, радиус: radius, палитра: palette, стилизация: styled, эффекты: effects, сброс: reset, завершено: progress >= 95 }), [model, dirt, radius, palette, styled, effects, reset, progress]);
+  const settings = useMemo(() => ({ модель: model, грязь: dirt, радиус: radius, палитра: palette, стилизация: styled, эффекты: effects, сброс: reset, завершено: progress >= ПОРОГ_ЗАВЕРШЕНИЯ, тестПрогресса: testTarget }), [model, dirt, radius, palette, styled, effects, reset, progress, testTarget]);
 
-  const changeModel = (index: number) => { setProgress(progressByModel.current[models[index].id] ?? 0); setModelIndex(index); };
-  const resetDirt = () => { setProgress(0); setReset((v) => v + 1); };
-  const complete = progress >= 95;
+  useEffect(() => {
+    soundEngine.setEnabled(soundEnabled);
+  }, [soundEnabled]);
+
+  const changeModel = (index: number) => {
+    if (index !== modelIndex) soundEngine.playSwitch();
+    setProgress(progressByModel.current[models[index].id] ?? 0);
+    setTestTarget(null);
+    setModelIndex(index);
+  };
+  const resetDirt = () => {
+    soundEngine.playSwitch();
+    setProgress(0);
+    setTestTarget(null);
+    setReset((v) => v + 1);
+  };
+  const applyTestPercent = (event: React.FormEvent) => {
+    event.preventDefault();
+    const parsed = Number(testPercentInput);
+    if (!Number.isFinite(parsed)) return;
+    const clamped = Math.max(0, Math.min(ПОРОГ_ЗАВЕРШЕНИЯ, Math.round(parsed)));
+    setTestPercentInput(String(clamped));
+    setTestTarget((prev) => ({ value: clamped, seq: (prev?.seq ?? 0) + 1 }));
+  };
+  const complete = progress >= ПОРОГ_ЗАВЕРШЕНИЯ;
 
   return <main className="app-shell" style={{ '--wash': палитры[palette].фон, '--accent': палитры[palette].акцент } as React.CSSProperties}>
     <ModelScene {...settings} onProgress={onProgress} />
@@ -62,27 +89,34 @@ export default function App() {
     </nav>
 
     <aside className={`settings-card ${settingsOpen ? 'open' : ''}`}>
-      <button className="settings-head" onClick={() => setSettingsOpen((v) => !v)}><span><b>Настройки</b></span><span className="chevron">⌄</span></button>
+      <button className="settings-head" onClick={() => { soundEngine.playUiClick(); setSettingsOpen((v) => !v); }}><span><b>Настройки</b></span><span className="chevron">⌄</span></button>
       {settingsOpen && <div className="settings-body">
         <label className="control-label">Настроение мастерской</label>
-        <div className="palette-row">{(['тростник', 'мята', 'сумерки'] as Палитра[]).map((p) => <button key={p} className={`palette-choice ${palette === p ? 'selected' : ''}`} onClick={() => setPalette(p)}><i style={{ background: палитры[p].акцент }} />{p}</button>)}</div>
+        <div className="palette-row">{(['тростник', 'мята', 'сумерки'] as Палитра[]).map((p) => <button key={p} className={`palette-choice ${palette === p ? 'selected' : ''}`} onClick={() => { soundEngine.playUiClick(); setPalette(p); }}><i style={{ background: палитры[p].акцент }} />{p}</button>)}</div>
         <label className="control-label">Что снимаем</label>
-        <div className="segmented"><button className={dirt === 'слизь' ? 'chosen' : ''} onClick={() => setDirt('слизь')}>Слизь</button><button className={dirt === 'пыль' ? 'chosen' : ''} onClick={() => setDirt('пыль')}>Пыль</button></div>
+        <div className="segmented"><button className={dirt === 'слизь' ? 'chosen' : ''} onClick={() => { soundEngine.playUiClick(); setDirt('слизь'); }}>Слизь</button><button className={dirt === 'пыль' ? 'chosen' : ''} onClick={() => { soundEngine.playUiClick(); setDirt('пыль'); }}>Пыль</button></div>
         <label className="control-label slider-label">Размер кисти <span>{Math.round(radius * 100)}%</span></label>
         <input className="brush-slider" type="range" min="0.11" max="0.38" step="0.01" value={radius} onChange={(e) => setRadius(Number(e.target.value))} />
         <div className="settings-divider" />
-        <label className="switch-row"><span>Мягкая стилизация</span><input type="checkbox" checked={styled} onChange={(e) => setStyled(e.target.checked)} /><i /></label>
-        <label className="switch-row"><span>Мягкий свет</span><input type="checkbox" checked={effects} onChange={(e) => setEffects(e.target.checked)} /><i /></label>
+        <label className="switch-row"><span>Мягкая стилизация</span><input type="checkbox" checked={styled} onChange={(e) => { soundEngine.playUiClick(); setStyled(e.target.checked); }} /><i /></label>
+        <label className="switch-row"><span>Мягкий свет</span><input type="checkbox" checked={effects} onChange={(e) => { soundEngine.playUiClick(); setEffects(e.target.checked); }} /><i /></label>
+        <label className="switch-row"><span>Звук</span><input type="checkbox" checked={soundEnabled} onChange={(e) => { const next = e.target.checked; setSoundEnabled(next); if (next) { soundEngine.setEnabled(true); soundEngine.playUiClick(); } }} /><i /></label>
       </div>}
     </aside>
 
     <div className="gesture-hint"><span className="mouse-glyph">⌖</span><span><b>ПРАВАЯ КНОПКА</b> вращать <i>·</i> <b>ЛЕВАЯ</b> оттирать</span></div>
 
     <section className={`care-card ${complete ? 'finished' : ''}`} aria-label="Прогресс очистки" aria-live="polite">
-      <div className="progress-track" role="progressbar" aria-label="Очистка предмета" aria-valuemin={0} aria-valuemax={95} aria-valuenow={Math.round(progress)}><div className="progress-fill" style={{ width: `${progress / 95 * 100}%` }} /></div>
+      <div className="progress-track" role="progressbar" aria-label="Очистка предмета" aria-valuemin={0} aria-valuemax={ПОРОГ_ЗАВЕРШЕНИЯ} aria-valuenow={Math.round(progress)}><div className="progress-fill" style={{ width: `${progress / ПОРОГ_ЗАВЕРШЕНИЯ * 100}%` }} /></div>
       <strong className="progress-percent">{Math.round(progress)}<small>%</small></strong>
       <button onClick={resetDirt} className="reset-button"><span>↺</span> Начать заново</button>
     </section>
+
+    {debugMode && <form className="test-progress-pill" onSubmit={applyTestPercent}>
+      <label htmlFor="test-percent-input">Тест %</label>
+      <input id="test-percent-input" type="number" min={0} max={ПОРОГ_ЗАВЕРШЕНИЯ} value={testPercentInput} onChange={(e) => setTestPercentInput(e.target.value)} />
+      <button type="submit">Применить</button>
+    </form>}
 
   </main>;
 }
