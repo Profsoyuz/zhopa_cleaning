@@ -34,7 +34,7 @@ export default function App() {
   const [progress, setProgress] = useState(0);
   const [testPercentInput, setTestPercentInput] = useState('80');
   const [testTarget, setTestTarget] = useState<{ value: number; seq: number } | null>(null);
-  const debugMode = useMemo(() => new URLSearchParams(window.location.search).has('debug'), []);
+  const debugMode = useMemo(() => import.meta.env.DEV || new URLSearchParams(window.location.search).has('debug'), []);
   const progressByModel = useRef<Record<string, number>>({});
   const model = models[modelIndex];
   const onProgress = useCallback((value: number) => {

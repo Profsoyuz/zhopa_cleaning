@@ -7,5 +7,6 @@ TODO_LATER.txt
 .vite-dev.*
 *.blend
 *.stl
+*.psd
 .DS_Store
 Desktop.ini

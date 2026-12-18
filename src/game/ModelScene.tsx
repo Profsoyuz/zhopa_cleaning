@@ -18,6 +18,8 @@ type Props = Настройки & { onProgress: (value: number) => void };
 type Пробник = { point: THREE.Vector3; normal: THREE.Vector3; uv: THREE.Vector2; meshIndex: number; cleaned: boolean };
 type Излучатель = { current: ((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь) => void) | null };
 
+const ПОРОГ_МАСКИ_ПРОБЫ = 165;
+
 function нарисоватьМазокМаски(mesh: THREE.Object3D, uv: THREE.Vector2, radius: number, solid = false) {
   const data = mesh.userData;
   const context = data.cleanContext as CanvasRenderingContext2D | undefined;
@@ -33,8 +35,8 @@ function нарисоватьМазокМаски(mesh: THREE.Object3D, uv: THRE
   context.translate(px, py);
   context.scale(radiusX, radiusY);
   const gradient = context.createRadialGradient(0, 0, 0, 0, 0, 1);
-  gradient.addColorStop(0, solid ? 'rgba(255,255,255,1)' : 'rgba(255,255,255,0.38)');
-  gradient.addColorStop(solid ? 0.75 : 0.68, solid ? 'rgba(255,255,255,0.95)' : 'rgba(255,255,255,0.26)');
+  gradient.addColorStop(0, solid ? 'rgba(255,255,255,1)' : 'rgba(255,255,255,0.24)');
+  gradient.addColorStop(solid ? 0.75 : 0.68, solid ? 'rgba(255,255,255,0.95)' : 'rgba(255,255,255,0.15)');
   gradient.addColorStop(1, 'rgba(255,255,255,0)');
   context.fillStyle = gradient;
   context.beginPath();
@@ -403,7 +405,7 @@ function Управление({ root, настройки, onProgress, emitter }:
       const canvas = mesh.userData.cleanCanvas as HTMLCanvasElement;
       const x = Math.max(0, Math.min(canvas.width - 1, Math.floor(probe.uv.x * canvas.width)));
       const y = Math.max(0, Math.min(canvas.height - 1, Math.floor((1 - probe.uv.y) * canvas.height)));
-      probe.cleaned = pixels[(y * canvas.width + x) * 4] >= 140;
+      probe.cleaned = pixels[(y * canvas.width + x) * 4] >= ПОРОГ_МАСКИ_ПРОБЫ;
     });
     cleanedCount.current = probes.current.filter((probe) => probe.cleaned).length;
     обновитьГрязь(newMats, настройки.грязь, настройки.стилизация);
@@ -487,7 +489,7 @@ function Управление({ root, настройки, onProgress, emitter }:
         if (!mask) continue;
         const x = Math.max(0, Math.min(mask.width - 1, Math.floor(probe.uv.x * mask.width)));
         const y = Math.max(0, Math.min(mask.height - 1, Math.floor((1 - probe.uv.y) * mask.height)));
-        probe.cleaned = mask.data[(y * mask.width + x) * 4] >= 140;
+        probe.cleaned = mask.data[(y * mask.width + x) * 4] >= ПОРОГ_МАСКИ_ПРОБЫ;
         if (probe.cleaned) count++;
       }
       cleanedCount.current = count;
@@ -544,7 +546,7 @@ function Управление({ root, настройки, onProgress, emitter }:
         if (!mask) continue;
         const x = Math.max(0, Math.min(mask.width - 1, Math.floor(probe.uv.x * mask.width)));
         const y = Math.max(0, Math.min(mask.height - 1, Math.floor((1 - probe.uv.y) * mask.height)));
-        if (mask.data[(y * mask.width + x) * 4] >= 140) {
+        if (mask.data[(y * mask.width + x) * 4] >= ПОРОГ_МАСКИ_ПРОБЫ) {
           probe.cleaned = true;
           cleanedCount.current++;
         }
@@ -565,7 +567,7 @@ function Управление({ root, настройки, onProgress, emitter }:
       if (!hit || !hit.face || !cleanUv) { lastDab.current = null; lastUv.current = null; lastMesh.current = null; return; }
       const worldPoint = hit.point.clone();
       const radius = latest.current.радиус;
-      const spacing = radius * 0.42;
+      const spacing = radius * 0.48;
       const previous = lastDab.current;
       const distance = previous ? previous.distanceTo(worldPoint) : 0;
       if (!initial && previous && lastMesh.current === hit.object && distance < spacing) return;
@@ -582,7 +584,7 @@ function Управление({ root, настройки, onProgress, emitter }:
       if (canvas && context) {
         const px = Math.max(0, Math.min(canvas.width - 1, Math.floor(cleanUv.x * canvas.width)));
         const py = Math.max(0, Math.min(canvas.height - 1, Math.floor((1 - cleanUv.y) * canvas.height)));
-        isCleanSpot = context.getImageData(px, py, 1, 1).data[0] >= 140;
+        isCleanSpot = context.getImageData(px, py, 1, 1).data[0] >= ПОРОГ_МАСКИ_ПРОБЫ;
       }
       const speedFactor = initial ? 0.75 : Math.min(1.3, distance / Math.max(spacing, 0.01));
       soundEngine.playScrub(latest.current.грязь, speedFactor, isCleanSpot);
