@@ -39,6 +39,7 @@ class SoundEngine {
   private lastDustIndex = -1;
   private lastSlimeIndex = -1;
   private preloaded = false;
+  private wetRustleBuffer: AudioBuffer | null = null;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -146,22 +147,28 @@ class SoundEngine {
 
     const source = ctx.createBufferSource();
     source.buffer = buffer;
+    const isSlime = dirt === 'слизь';
     const speedPitch = 0.90 + clampedSpeed * 0.14;
-    const randomPitch = 0.88 + Math.random() * 0.26;
+    const randomPitch = isSlime ? 0.84 + Math.random() * 0.18 : 0.88 + Math.random() * 0.26;
     source.playbackRate.value = speedPitch * randomPitch * (isCleanSurface ? 1.05 : 1);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    const baseCutoff = isCleanSurface ? 2200 : (dirt === 'пыль' ? 6600 : 3800);
-    filter.frequency.value = baseCutoff * (0.78 + Math.random() * 0.47);
+    filter.Q.value = isSlime ? 0.65 : 0.8;
+    const baseCutoff = isSlime
+      ? (isCleanSurface ? 1100 : 1550)
+      : (isCleanSurface ? 2200 : 6600);
+    filter.frequency.value = baseCutoff * (0.78 + Math.random() * 0.42);
 
     const gain = ctx.createGain();
     const randomGain = 0.85 + Math.random() * 0.30;
     const baseVolume = (isCleanSurface ? 0.22 : 0.46) * (0.75 + clampedSpeed * 0.25) * randomGain;
     const now = ctx.currentTime;
+    const attack = isSlime ? 0.024 : 0.018;
+    const duration = Math.min(buffer.duration, 0.36);
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(baseVolume, now + 0.018);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + Math.min(buffer.duration, 0.36));
+    gain.gain.linearRampToValueAtTime(baseVolume, now + attack);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
 
     source.connect(filter);
     filter.connect(gain);
@@ -172,6 +179,60 @@ class SoundEngine {
     source.onended = () => { this.activeScrubNodes.delete(entry); };
     source.start(now);
     source.stop(now + Math.min(buffer.duration, 0.34));
+
+    if (isSlime) this.playWetRustle(ctx, out, now, duration, baseVolume * (isCleanSurface ? 0.06 : 0.18));
+  }
+
+  private getWetRustleBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.wetRustleBuffer && this.wetRustleBuffer.sampleRate === ctx.sampleRate) {
+      return this.wetRustleBuffer;
+    }
+    const length = Math.floor(ctx.sampleRate * 0.42);
+    const buf = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    for (let i = 0; i < length; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.997 * b0 + white * 0.029;
+      b1 = 0.985 * b1 + white * 0.032;
+      b2 = 0.950 * b2 + white * 0.048;
+      const env = Math.sin((Math.PI * i) / length);
+      data[i] = (b0 + b1 + b2) * 0.6 * env;
+    }
+    this.wetRustleBuffer = buf;
+    return buf;
+  }
+
+  private playWetRustle(ctx: AudioContext, out: AudioNode, now: number, duration: number, volume: number) {
+    const src = ctx.createBufferSource();
+    src.buffer = this.getWetRustleBuffer(ctx);
+
+    const band = ctx.createBiquadFilter();
+    band.type = 'bandpass';
+    band.frequency.value = 540 + Math.random() * 260;
+    band.Q.value = 1.05;
+
+    const soften = ctx.createBiquadFilter();
+    soften.type = 'lowpass';
+    soften.frequency.value = 1350;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(Math.max(0.002, volume), now + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+    src.connect(band);
+    band.connect(soften);
+    soften.connect(gain);
+    gain.connect(out);
+
+    const rustleEntry = { gain, source: src };
+    this.activeScrubNodes.add(rustleEntry);
+    src.onended = () => { this.activeScrubNodes.delete(rustleEntry); };
+    src.start(now, Math.random() * 0.08);
+    src.stop(now + Math.min(0.34, duration));
   }
 
   stopScrub() {
