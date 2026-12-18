@@ -8,17 +8,56 @@ import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
-import { палитры, ПОРОГ_ЗАВЕРШЕНИЯ, type ModelConfig, type Палитра } from './models';
-import { наложитьГрязь, обновитьГрязь, установитьЗавершение, type Грязь } from './dirtShader';
+import { палитры, models, ПОРОГ_ЗАВЕРШЕНИЯ, type ModelConfig, type Палитра } from './models';
+import { наложитьГрязь, обновитьГрязь, обновитьМатрицуОбъекта, установитьЗавершение, type Грязь } from './dirtShader';
 import { восстановитьМаску, сохранитьМаскуМодели, сброситьМаскиМодели } from './cleaningStore';
+import { рассчитатьПрогрессОчистки } from './cleaningProgress';
 import { soundEngine } from './soundEngine';
+import {
+  экранВМирСлота,
+  целевойМасштабСлота,
+  интерполироватьПерелёт,
+  вычислитьДистанциюСлота,
+  вычислитьМасштабСлота,
+  шагСглаживанияНаведения,
+  криваяПерелёта,
+  type ТрансформацияСлота,
+} from './dockLayout';
 
-type Настройки = { модель: ModelConfig; грязь: Грязь; радиус: number; палитра: Палитра; стилизация: boolean; эффекты: boolean; сброс: number; завершено: boolean; тестПрогресса?: { value: number; seq: number } | null };
+type Настройки = {
+  модель: ModelConfig;
+  грязь: Грязь;
+  радиус: number;
+  палитра: Палитра;
+  стилизация: boolean;
+  эффекты: boolean;
+  сброс: number;
+  завершено: boolean;
+  тестПрогресса?: { value: number; seq: number } | null;
+  slotRefs: React.RefObject<Record<string, HTMLButtonElement | null>>;
+  hoveredModelId: string | null;
+  completedIds: string[];
+};
 type Props = Настройки & { onProgress: (value: number) => void };
 type Пробник = { point: THREE.Vector3; normal: THREE.Vector3; uv: THREE.Vector2; meshIndex: number; cleaned: boolean };
 type Излучатель = { current: ((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь) => void) | null };
+type LoadedEntry = {
+  id: string;
+  wrapper: THREE.Group;
+  root: THREE.Object3D;
+  probes: Пробник[];
+  materials: THREE.Material[];
+  cleanedCount: number;
+  modelScale: number;
+  flyFrom: ТрансформацияСлота | null;
+  flyFromQuat: THREE.Quaternion;
+  flyStart: number;
+  hoverMix: number;
+  wasActive: boolean;
+};
 
 const ПОРОГ_МАСКИ_ПРОБЫ = 165;
+const FLY_DURATION_MS = 520;
 
 function нарисоватьМазокМаски(mesh: THREE.Object3D, uv: THREE.Vector2, radius: number, solid = false) {
   const data = mesh.userData;
@@ -255,70 +294,115 @@ function создатьПробники(root: THREE.Object3D, modelId: string, c
   return samples;
 }
 
-function ЗагрузитьМодель({ config, onReady }: { config: ModelConfig; onReady: (root: THREE.Object3D | null) => void }) {
-  useEffect(() => {
-    let отменено = false;
-    let загруженная: THREE.Object3D | null = null;
+function подготовитьКорневойОбъект(config: ModelConfig, root: THREE.Object3D): LoadedEntry {
+  root.userData.cleanModelId = config.id;
+  root.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(root);
+  const size = bounds.getSize(new THREE.Vector3());
+  const center = bounds.getCenter(new THREE.Vector3());
+  const max = Math.max(size.x, size.y, size.z) || 1;
+  const fitScale = (2.25 / max) * config.scale;
+  root.scale.setScalar(fitScale);
+  root.position.copy(center).multiplyScalar(-fitScale);
+
+  const materials: THREE.Material[] = [];
+  const meshes = new Map<number, THREE.Mesh>();
+
+  root.traverse((child) => {
+    if (!(child instanceof THREE.Mesh)) return;
+    let geometry = child.geometry;
+    if (geometry.index) {
+      child.userData.cleanSourceGeometry = geometry;
+      child.geometry = geometry.toNonIndexed();
+      geometry = child.geometry;
+    }
+    if (config.id === 'camera') развернутьГраниНаружу(child.geometry);
+    child.userData.cleanUsesAtlas = создатьUVОчистки(child.geometry);
+    if (!geometry.getAttribute('uv')) {
+      const positions = geometry.getAttribute('position');
+      const box = new THREE.Box3().setFromBufferAttribute(positions as THREE.BufferAttribute);
+      const uv: number[] = [];
+      for (let i = 0; i < positions.count; i++) {
+        const x = positions.getX(i), y = positions.getY(i);
+        uv.push((x - box.min.x) / Math.max(0.0001, box.max.x - box.min.x), (y - box.min.y) / Math.max(0.0001, box.max.y - box.min.y));
+      }
+      geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    }
+    const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 512;
+    const context = canvas.getContext('2d')!; context.fillStyle = '#000'; context.fillRect(0, 0, 512, 512);
+    const meshIndex = root.userData.cleanMeshCount ?? 0;
+    root.userData.cleanMeshCount = meshIndex + 1;
+    child.userData.cleanMeshIndex = meshIndex;
+    восстановитьМаску(config.id, meshIndex, canvas);
+    const mask = new THREE.CanvasTexture(canvas); mask.colorSpace = THREE.NoColorSpace; mask.generateMipmaps = false; mask.minFilter = THREE.LinearFilter; mask.magFilter = THREE.LinearFilter;
+    child.userData.cleanCanvas = canvas; child.userData.cleanContext = context; child.userData.cleanMask = mask;
+    child.castShadow = true;
+    child.receiveShadow = true;
+    const mats = Array.isArray(child.material) ? child.material : [child.material];
+    const cleanTexture = root.userData.cleanTexture as THREE.Texture | undefined;
+    const replaced = mats.map((mat) => наложитьГрязь(mat, 'слизь', mask, cleanTexture));
+    child.material = Array.isArray(child.material) ? replaced : replaced[0];
+    materials.push(...replaced);
+    meshes.set(meshIndex, child);
+  });
+
+  const wrapper = new THREE.Group();
+  wrapper.add(root);
+  wrapper.updateMatrixWorld(true);
+
+  const probes = создатьПробники(root, config.id);
+  const pixelsByMesh = new Map<number, Uint8ClampedArray>();
+  probes.forEach((probe) => {
+    const mesh = meshes.get(probe.meshIndex);
+    if (!mesh) return;
+    let pixels = pixelsByMesh.get(probe.meshIndex);
+    if (!pixels) {
+      const canvas = mesh.userData.cleanCanvas as HTMLCanvasElement;
+      pixels = (mesh.userData.cleanContext as CanvasRenderingContext2D).getImageData(0, 0, canvas.width, canvas.height).data;
+      pixelsByMesh.set(probe.meshIndex, pixels);
+    }
+    const canvas = mesh.userData.cleanCanvas as HTMLCanvasElement;
+    const x = Math.max(0, Math.min(canvas.width - 1, Math.floor(probe.uv.x * canvas.width)));
+    const y = Math.max(0, Math.min(canvas.height - 1, Math.floor((1 - probe.uv.y) * canvas.height)));
+    probe.cleaned = pixels[(y * canvas.width + x) * 4] >= ПОРОГ_МАСКИ_ПРОБЫ;
+  });
+  const cleanedCount = probes.filter((probe) => probe.cleaned).length;
+
+  return {
+    id: config.id,
+    wrapper,
+    root,
+    probes,
+    materials,
+    cleanedCount,
+    modelScale: config.scale,
+    flyFrom: null,
+    flyFromQuat: new THREE.Quaternion(),
+    flyStart: 0,
+    hoverMix: 0,
+    wasActive: false,
+  };
+}
+
+function загрузитьМодельАсинхронно(config: ModelConfig, signal: { cancelled: boolean }): Promise<LoadedEntry | null> {
+  return new Promise((resolve) => {
     const путь = config.url.slice(0, config.url.lastIndexOf('/') + 1);
-    const сЧистойТекстурой = (root: THREE.Object3D) => {
-      if (!config.cleanTexture) { готово(root); return; }
+    const finish = (root: THREE.Object3D) => {
+      if (signal.cancelled) { очиститьОбъект(root); resolve(null); return; }
+      resolve(подготовитьКорневойОбъект(config, root));
+    };
+    const withCleanTexture = (root: THREE.Object3D) => {
+      if (signal.cancelled) { очиститьОбъект(root); resolve(null); return; }
+      if (!config.cleanTexture) { finish(root); return; }
       new THREE.TextureLoader().load(config.cleanTexture, (texture) => {
         texture.colorSpace = THREE.SRGBColorSpace;
         root.userData.cleanTexture = texture;
-        готово(root);
-      }, undefined, () => готово(root));
+        finish(root);
+      }, undefined, () => finish(root));
     };
-    const готово = (root: THREE.Object3D) => {
-      if (отменено) { очиститьОбъект(root); return; }
-      root.userData.cleanModelId = config.id;
-      root.updateMatrixWorld(true);
-      const bounds = new THREE.Box3().setFromObject(root);
-      const size = bounds.getSize(new THREE.Vector3());
-      const center = bounds.getCenter(new THREE.Vector3());
-      const max = Math.max(size.x, size.y, size.z) || 1;
-      const fitScale = (2.25 / max) * config.scale;
-      root.scale.setScalar(fitScale);
-      root.position.copy(center).multiplyScalar(-fitScale);
-      root.traverse((child) => {
-        if (!(child instanceof THREE.Mesh)) return;
-        let geometry = child.geometry;
-        if (geometry.index) {
-          child.userData.cleanSourceGeometry = geometry;
-          child.geometry = geometry.toNonIndexed();
-          geometry = child.geometry;
-        }
-        if (config.id === 'camera') развернутьГраниНаружу(child.geometry);
-        child.userData.cleanUsesAtlas = создатьUVОчистки(child.geometry);
-        if (!geometry.getAttribute('uv')) {
-          const positions = geometry.getAttribute('position');
-          const bounds = new THREE.Box3().setFromBufferAttribute(positions as THREE.BufferAttribute);
-          const uv: number[] = [];
-          for (let i = 0; i < positions.count; i++) {
-            const x = positions.getX(i), y = positions.getY(i);
-            uv.push((x - bounds.min.x) / Math.max(0.0001, bounds.max.x - bounds.min.x), (y - bounds.min.y) / Math.max(0.0001, bounds.max.y - bounds.min.y));
-          }
-          geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-        }
-        const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 512;
-        const context = canvas.getContext('2d')!; context.fillStyle = '#000'; context.fillRect(0, 0, 512, 512);
-        const meshIndex = root.userData.cleanMeshCount ?? 0;
-        root.userData.cleanMeshCount = meshIndex + 1;
-        child.userData.cleanMeshIndex = meshIndex;
-        восстановитьМаску(config.id, meshIndex, canvas);
-        const mask = new THREE.CanvasTexture(canvas); mask.colorSpace = THREE.NoColorSpace; mask.generateMipmaps = false; mask.minFilter = THREE.LinearFilter; mask.magFilter = THREE.LinearFilter;
-        child.userData.cleanCanvas = canvas; child.userData.cleanContext = context; child.userData.cleanMask = mask;
-        child.castShadow = true;
-        child.receiveShadow = true;
-        const mats = Array.isArray(child.material) ? child.material : [child.material];
-        const cleanTexture = root.userData.cleanTexture as THREE.Texture | undefined;
-        const replaced = mats.map((mat) => наложитьГрязь(mat, 'слизь', mask, cleanTexture));
-        child.material = Array.isArray(child.material) ? replaced : replaced[0];
-      });
-      загруженная = root;
-      onReady(root);
-    };
+
     if (config.format === 'gltf') {
-      new GLTFLoader().load(config.url, (gltf) => сЧистойТекстурой(gltf.scene));
+      new GLTFLoader().load(config.url, (gltf) => withCleanTexture(gltf.scene), undefined, () => resolve(null));
     } else if (config.format === 'obj') {
       const baseName = config.url.split('/').pop()!.replace(/\.obj$/i, '');
       const loader = new MTLLoader();
@@ -336,8 +420,10 @@ function ЗагрузитьМодель({ config, onReady }: { config: ModelConf
             textured.side = THREE.DoubleSide;
           }
         });
-        const obj = new OBJLoader(); obj.setMaterials(materials); obj.load(config.url, сЧистойТекстурой);
-      }, undefined, () => new OBJLoader().load(config.url, сЧистойТекстурой));
+        const obj = new OBJLoader();
+        obj.setMaterials(materials);
+        obj.load(config.url, withCleanTexture, undefined, () => resolve(null));
+      }, undefined, () => new OBJLoader().load(config.url, withCleanTexture, undefined, () => resolve(null)));
     } else {
       new FBXLoader().load(config.url, (root) => {
         if (config.texture) {
@@ -348,14 +434,27 @@ function ЗагрузитьМодель({ config, onReady }: { config: ModelConf
               const mats = Array.isArray(child.material) ? child.material : [child.material];
               mats.forEach((mat) => { if (mat instanceof THREE.MeshStandardMaterial) { mat.map = texture; mat.needsUpdate = true; } });
             });
-            сЧистойТекстурой(root);
-          }, undefined, () => сЧистойТекстурой(root));
-        } else сЧистойТекстурой(root);
-      });
+            withCleanTexture(root);
+          }, undefined, () => withCleanTexture(root));
+        } else withCleanTexture(root);
+      }, undefined, () => resolve(null));
     }
-    return () => { отменено = true; if (загруженная) очиститьОбъект(загруженная); onReady(null); };
-  }, [config, onReady]);
-  return null;
+  });
+}
+
+function снятьТрансформацию(wrapper: THREE.Group): ТрансформацияСлота {
+  return {
+    position: { x: wrapper.position.x, y: wrapper.position.y, z: wrapper.position.z },
+    scale: wrapper.scale.x,
+    rotationX: wrapper.rotation.x,
+    rotationY: wrapper.rotation.y,
+  };
+}
+
+function применитьПозу(wrapper: THREE.Group, pos: { x: number; y: number; z: number }, scale: number, quat: THREE.Quaternion) {
+  wrapper.position.set(pos.x, pos.y, pos.z);
+  wrapper.scale.setScalar(scale);
+  wrapper.quaternion.copy(quat);
 }
 
 function очиститьОбъект(root: THREE.Object3D) {
@@ -370,90 +469,204 @@ function очиститьОбъект(root: THREE.Object3D) {
   (root.userData.cleanTexture as THREE.Texture | undefined)?.dispose();
 }
 
-function Управление({ root, настройки, onProgress, emitter }: { root: THREE.Object3D | null; настройки: Props; onProgress: Props['onProgress']; emitter: Излучатель }) {
+function СценаМоделей({ настройки, onProgress, emitter, onFirstReady }: { настройки: Props; onProgress: Props['onProgress']; emitter: Излучатель; onFirstReady: (ready: boolean) => void }) {
   const { camera, gl, scene, invalidate } = useThree();
-  const probes = useRef<Пробник[]>([]);
-  const cleanedCount = useRef(0);
-  const mats = useRef<THREE.Material[]>([]);
+  const entriesRef = useRef(new Map<string, LoadedEntry>());
+  const [renderedEntries, setRenderedEntries] = useState<LoadedEntry[]>([]);
   const lastDab = useRef<THREE.Vector3 | null>(null);
   const lastUv = useRef<THREE.Vector2 | null>(null);
   const lastMesh = useRef<THREE.Object3D | null>(null);
   const previousReset = useRef(настройки.сброс);
   const previousTestSeq = useRef(0);
   const completedModels = useRef(new Set<string>());
+  const reducedMotionQuery = useMemo(() => window.matchMedia('(prefers-reduced-motion: reduce)'), []);
+  const unprojectVec = useMemo(() => new THREE.Vector3(), []);
+  const arcVec = useMemo(() => new THREE.Vector3(), []);
+  const slotTiltEuler = useMemo(() => new THREE.Euler(0, 0, 0, 'YXZ'), []);
+  const slotTiltQuat = useMemo(() => new THREE.Quaternion(), []);
+  const targetQuat = useMemo(() => new THREE.Quaternion(), []);
+  const identityQuat = useMemo(() => new THREE.Quaternion(), []);
+  const wrapperInvMat = useMemo(() => new THREE.Matrix4(), []);
+  const activeStrokeResetRef = useRef<(() => void) | null>(null);
   const latest = useRef({ ...настройки, onProgress });
   latest.current = { ...настройки, onProgress };
 
+  const computeSlotPose = useCallback((entry: LoadedEntry, canvasRect: DOMRect) => {
+    const slotEl = latest.current.slotRefs.current?.[entry.id];
+    const slotRect = slotEl?.getBoundingClientRect() ?? null;
+    const slotDist = вычислитьДистанциюСлота(camera.position.length());
+    const fovDeg = camera instanceof THREE.PerspectiveCamera ? camera.fov : 38;
+    const pos = slotRect
+      ? экранВМирСлота(slotRect, canvasRect, camera.position, (nx, ny) => unprojectVec.set(nx, ny, 0.5).unproject(camera), slotDist)
+      : { x: -1.6, y: 0, z: 0 };
+    const scale = slotRect
+      ? вычислитьМасштабСлота({
+          slotHeightPx: slotRect.height,
+          canvasHeightPx: canvasRect.height,
+          fovDeg,
+          distanceFromCamera: slotDist,
+          modelScale: entry.modelScale,
+          hoverMix: entry.hoverMix,
+        })
+      : целевойМасштабСлота(false);
+    slotTiltEuler.set(0.14 + 0.08 * entry.hoverMix, 0.38 + 0.28 * entry.hoverMix, 0, 'YXZ');
+    slotTiltQuat.setFromEuler(slotTiltEuler);
+    targetQuat.copy(camera.quaternion).multiply(slotTiltQuat);
+    return { pos, scale };
+  }, [camera, slotTiltEuler, slotTiltQuat, targetQuat, unprojectVec]);
+
+  // Приоритетная загрузка первой активной модели, затем остальных в левые слоты.
   useEffect(() => {
-    if (!root) return;
-    const newMats: THREE.Material[] = [];
-    root.traverse((item) => { if (item instanceof THREE.Mesh) { const ms = Array.isArray(item.material) ? item.material : [item.material]; newMats.push(...ms); } });
-    mats.current = newMats;
-    probes.current = создатьПробники(root, настройки.модель.id);
-    const meshes = new Map<number, THREE.Mesh>();
-    const pixelsByMesh = new Map<number, Uint8ClampedArray>();
-    root.traverse((item) => { if (item instanceof THREE.Mesh) meshes.set(item.userData.cleanMeshIndex as number, item); });
-    probes.current.forEach((probe) => {
-      const mesh = meshes.get(probe.meshIndex);
-      if (!mesh) return;
-      let pixels = pixelsByMesh.get(probe.meshIndex);
-      if (!pixels) {
-        const canvas = mesh.userData.cleanCanvas as HTMLCanvasElement;
-        pixels = (mesh.userData.cleanContext as CanvasRenderingContext2D).getImageData(0, 0, canvas.width, canvas.height).data;
-        pixelsByMesh.set(probe.meshIndex, pixels);
+    const signal = { cancelled: false };
+    const loaded = entriesRef.current;
+
+    const register = (entry: LoadedEntry | null) => {
+      if (!entry || signal.cancelled) return;
+      const cur = latest.current;
+      const isActive = entry.id === cur.модель.id;
+      entry.wasActive = isActive;
+      обновитьГрязь(entry.materials, cur.грязь, cur.стилизация);
+      const isDone = cur.completedIds.includes(entry.id) || рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, ПОРОГ_ЗАВЕРШЕНИЯ) >= ПОРОГ_ЗАВЕРШЕНИЯ;
+      if (isDone) completedModels.current.add(entry.id);
+      установитьЗавершение(entry.materials, isDone);
+
+      if (isActive) {
+        применитьПозу(entry.wrapper, { x: 0, y: 0, z: 0 }, 1, identityQuat);
+        const initialProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, ПОРОГ_ЗАВЕРШЕНИЯ);
+        cur.onProgress(initialProgress);
+        onFirstReady(true);
+      } else {
+        camera.updateMatrixWorld();
+        const canvasRect = gl.domElement.getBoundingClientRect();
+        const { pos, scale } = computeSlotPose(entry, canvasRect);
+        применитьПозу(entry.wrapper, pos, scale, targetQuat);
       }
-      const canvas = mesh.userData.cleanCanvas as HTMLCanvasElement;
-      const x = Math.max(0, Math.min(canvas.width - 1, Math.floor(probe.uv.x * canvas.width)));
-      const y = Math.max(0, Math.min(canvas.height - 1, Math.floor((1 - probe.uv.y) * canvas.height)));
-      probe.cleaned = pixels[(y * canvas.width + x) * 4] >= ПОРОГ_МАСКИ_ПРОБЫ;
+      entry.wrapper.updateMatrixWorld(true);
+      wrapperInvMat.copy(entry.wrapper.matrixWorld).invert();
+      обновитьМатрицуОбъекта(entry.materials, wrapperInvMat);
+      loaded.set(entry.id, entry);
+      setRenderedEntries(Array.from(loaded.values()));
+      invalidate();
+    };
+
+    const first = models.find((m) => m.id === latest.current.модель.id) ?? models[0];
+    const rest = models.filter((m) => m.id !== first.id);
+
+    void загрузитьМодельАсинхронно(first, signal).then((entry) => {
+      register(entry);
+      if (signal.cancelled) return;
+      rest.forEach((cfg) => {
+        void загрузитьМодельАсинхронно(cfg, signal).then(register);
+      });
     });
-    cleanedCount.current = probes.current.filter((probe) => probe.cleaned).length;
-    обновитьГрязь(newMats, настройки.грязь, настройки.стилизация);
-    const restoredProgress = probes.current.length ? Math.min(ПОРОГ_ЗАВЕРШЕНИЯ, Math.round(cleanedCount.current / probes.current.length * 100)) : 0;
-    if (restoredProgress >= ПОРОГ_ЗАВЕРШЕНИЯ) completedModels.current.add(настройки.модель.id);
-    latest.current.onProgress(restoredProgress);
-    return () => { mats.current = []; };
-  }, [root, настройки.модель.id]);
 
-  useEffect(() => {
-    обновитьГрязь(mats.current, настройки.грязь, настройки.стилизация);
-  }, [настройки.грязь, настройки.радиус, настройки.стилизация]);
+    const onResize = () => invalidate();
+    window.addEventListener('resize', onResize);
 
+    return () => {
+      signal.cancelled = true;
+      window.removeEventListener('resize', onResize);
+      loaded.forEach((entry) => очиститьОбъект(entry.root));
+      loaded.clear();
+      onFirstReady(false);
+    };
+  }, [camera, gl, invalidate, onFirstReady, computeSlotPose, identityQuat, targetQuat, wrapperInvMat]);
+
+  // Перелёт при переключении активной модели и обновление прогресса.
   useEffect(() => {
-    if (!root) return;
-    установитьЗавершение(mats.current, настройки.завершено);
+    activeStrokeResetRef.current?.();
+    const activeId = настройки.модель.id;
+    const now = performance.now();
+    const reduce = reducedMotionQuery.matches;
+    const canvasRect = reduce ? gl.domElement.getBoundingClientRect() : null;
+    if (reduce) camera.updateMatrixWorld();
+    let startedFly = false;
+
+    entriesRef.current.forEach((entry) => {
+      const shouldBeActive = entry.id === activeId;
+      if (entry.wasActive !== shouldBeActive) {
+        entry.wasActive = shouldBeActive;
+        if (reduce) {
+          entry.flyFrom = null;
+          if (shouldBeActive) {
+            применитьПозу(entry.wrapper, { x: 0, y: 0, z: 0 }, 1, identityQuat);
+          } else if (canvasRect) {
+            const { pos, scale } = computeSlotPose(entry, canvasRect);
+            применитьПозу(entry.wrapper, pos, scale, targetQuat);
+          }
+          entry.wrapper.updateMatrixWorld(true);
+          wrapperInvMat.copy(entry.wrapper.matrixWorld).invert();
+          обновитьМатрицуОбъекта(entry.materials, wrapperInvMat);
+        } else {
+          entry.flyFrom = снятьТрансформацию(entry.wrapper);
+          entry.flyFromQuat.copy(entry.wrapper.quaternion);
+          entry.flyStart = now;
+        }
+        startedFly = true;
+      }
+      if (shouldBeActive) {
+        const currentProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, ПОРОГ_ЗАВЕРШЕНИЯ);
+        if (currentProgress >= ПОРОГ_ЗАВЕРШЕНИЯ) completedModels.current.add(entry.id);
+        latest.current.onProgress(currentProgress);
+      }
+    });
+
+    if (startedFly) invalidate();
+  }, [настройки.модель.id, reducedMotionQuery, invalidate, gl, camera, computeSlotPose, identityQuat, targetQuat, wrapperInvMat]);
+
+  // Глобальное обновление стиля и вида грязи для всех моделей (включая полку слева).
+  useEffect(() => {
+    entriesRef.current.forEach((entry) => {
+      обновитьГрязь(entry.materials, настройки.грязь, настройки.стилизация);
+    });
+    invalidate();
+  }, [настройки.грязь, настройки.стилизация, renderedEntries, invalidate]);
+
+  // Завершение 90% и звук финала только для активной модели.
+  useEffect(() => {
+    const activeEntry = entriesRef.current.get(настройки.модель.id);
+    if (!activeEntry) return;
+    установитьЗавершение(activeEntry.materials, настройки.завершено);
     if (настройки.завершено && !completedModels.current.has(настройки.модель.id)) {
       completedModels.current.add(настройки.модель.id);
       soundEngine.playFinish(настройки.модель.id);
     }
     invalidate();
-  }, [root, настройки.завершено, настройки.модель.id, invalidate]);
+  }, [настройки.завершено, настройки.модель.id, renderedEntries, invalidate]);
 
+  // Сброс активного предмета.
   useEffect(() => {
     if (previousReset.current !== настройки.сброс) {
       previousReset.current = настройки.сброс;
+      const entry = entriesRef.current.get(настройки.модель.id);
       completedModels.current.delete(настройки.модель.id);
-      root?.traverse((item) => {
-        if (!(item instanceof THREE.Mesh)) return;
-        const context = item.userData.cleanContext as CanvasRenderingContext2D | undefined;
-        const canvas = item.userData.cleanCanvas as HTMLCanvasElement | undefined;
-        if (context && canvas) { context.fillStyle = '#000'; context.fillRect(0, 0, canvas.width, canvas.height); (item.userData.cleanMask as THREE.Texture).needsUpdate = true; }
-      });
+      if (entry) {
+        entry.root.traverse((item) => {
+          if (!(item instanceof THREE.Mesh)) return;
+          const context = item.userData.cleanContext as CanvasRenderingContext2D | undefined;
+          const canvas = item.userData.cleanCanvas as HTMLCanvasElement | undefined;
+          if (context && canvas) { context.fillStyle = '#000'; context.fillRect(0, 0, canvas.width, canvas.height); (item.userData.cleanMask as THREE.Texture).needsUpdate = true; }
+        });
+        entry.probes.forEach((probe) => { probe.cleaned = false; });
+        entry.cleanedCount = 0;
+        установитьЗавершение(entry.materials, false);
+        обновитьГрязь(entry.materials, настройки.грязь, настройки.стилизация);
+      }
       сброситьМаскиМодели(настройки.модель.id);
-      probes.current.forEach((probe) => { probe.cleaned = false; });
-      cleanedCount.current = 0;
-      обновитьГрязь(mats.current, настройки.грязь, настройки.стилизация);
       onProgress(0);
+      invalidate();
     }
-  }, [настройки.сброс, настройки.радиус, настройки.грязь, настройки.стилизация, onProgress]);
+  }, [настройки.сброс, настройки.модель.id, настройки.грязь, настройки.стилизация, onProgress, invalidate]);
 
+  // Режим проверки процентов (?debug=1 / dev).
   useEffect(() => {
     const target = настройки.тестПрогресса;
-    if (!root || !target || target.seq === previousTestSeq.current) return;
+    const entry = entriesRef.current.get(настройки.модель.id);
+    if (!entry || !target || target.seq === previousTestSeq.current) return;
     previousTestSeq.current = target.seq;
 
     const meshes = new Map<number, THREE.Mesh>();
-    root.traverse((item) => {
+    entry.root.traverse((item) => {
       if (!(item instanceof THREE.Mesh)) return;
       const meshIndex = item.userData.cleanMeshIndex as number | undefined;
       const context = item.userData.cleanContext as CanvasRenderingContext2D | undefined;
@@ -465,16 +678,16 @@ function Управление({ root, настройки, onProgress, emitter }:
       }
     });
     сброситьМаскиМодели(настройки.модель.id);
-    probes.current.forEach((probe) => { probe.cleaned = false; });
-    cleanedCount.current = 0;
+    entry.probes.forEach((probe) => { probe.cleaned = false; });
+    entry.cleanedCount = 0;
 
-    const total = probes.current.length;
-    const targetCount = Math.round((Math.max(0, Math.min(ПОРОГ_ЗАВЕРШЕНИЯ, target.value)) / 100) * total);
+    const total = entry.probes.length;
+    const targetCount = Math.round((Math.max(0, Math.min(100, target.value)) / 100) * total);
     if (target.value < ПОРОГ_ЗАВЕРШЕНИЯ) completedModels.current.delete(настройки.модель.id);
-    const ordered = probes.current
+    const ordered = entry.probes
       .map((probe, idx) => ({ idx, key: probe.point.x + probe.point.y * 0.35 + probe.point.z * 0.25 }))
       .sort((a, b) => a.key - b.key)
-      .map((entry) => entry.idx);
+      .map((item) => item.idx);
 
     const rescanAll = () => {
       const pixelsByMesh = new Map<number, { data: Uint8ClampedArray; width: number; height: number }>();
@@ -484,7 +697,7 @@ function Управление({ root, настройки, onProgress, emitter }:
         if (canvas && context) pixelsByMesh.set(meshIndex, { data: context.getImageData(0, 0, canvas.width, canvas.height).data, width: canvas.width, height: canvas.height });
       });
       let count = 0;
-      for (const probe of probes.current) {
+      for (const probe of entry.probes) {
         const mask = pixelsByMesh.get(probe.meshIndex);
         if (!mask) continue;
         const x = Math.max(0, Math.min(mask.width - 1, Math.floor(probe.uv.x * mask.width)));
@@ -492,14 +705,14 @@ function Управление({ root, настройки, onProgress, emitter }:
         probe.cleaned = mask.data[(y * mask.width + x) * 4] >= ПОРОГ_МАСКИ_ПРОБЫ;
         if (probe.cleaned) count++;
       }
-      cleanedCount.current = count;
+      entry.cleanedCount = count;
     };
 
-    for (let pass = 0; pass < 8 && cleanedCount.current < targetCount; pass++) {
-      let quota = Math.max(1, Math.ceil((targetCount - cleanedCount.current) * 0.55));
+    for (let pass = 0; pass < 8 && entry.cleanedCount < targetCount; pass++) {
+      let quota = Math.max(1, Math.ceil((targetCount - entry.cleanedCount) * 0.55));
       for (const idx of ordered) {
         if (quota <= 0) break;
-        const probe = probes.current[idx];
+        const probe = entry.probes[idx];
         if (probe.cleaned) continue;
         const mesh = meshes.get(probe.meshIndex);
         if (!mesh) continue;
@@ -513,12 +726,74 @@ function Управление({ root, настройки, onProgress, emitter }:
       (mesh.userData.cleanMask as THREE.Texture).needsUpdate = true;
       сохранитьМаскуМодели(настройки.модель.id, mesh);
     });
-    const actualProgress = total ? Math.min(ПОРОГ_ЗАВЕРШЕНИЯ, Math.round(cleanedCount.current / total * 100)) : 0;
-    обновитьГрязь(mats.current, настройки.грязь, настройки.стилизация);
+    const actualProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, total, ПОРОГ_ЗАВЕРШЕНИЯ);
+    установитьЗавершение(entry.materials, actualProgress >= ПОРОГ_ЗАВЕРШЕНИЯ);
+    обновитьГрязь(entry.materials, настройки.грязь, настройки.стилизация);
     latest.current.onProgress(actualProgress);
     invalidate();
-  }, [root, настройки.тестПрогресса, настройки.модель.id, настройки.грязь, настройки.стилизация, invalidate]);
+  }, [настройки.тестПрогресса, настройки.модель.id, настройки.грязь, настройки.стилизация, invalidate]);
 
+  // Будим кадры при смене hover на слотах.
+  useEffect(() => {
+    invalidate();
+  }, [настройки.hoveredModelId, invalidate]);
+
+  // Ежекадровая привязка неактивных слотов к экрану, hover-zoom и анимация перелёта.
+  useFrame((_, delta) => {
+    if (!entriesRef.current.size) return;
+    camera.updateMatrixWorld();
+    const canvasRect = gl.domElement.getBoundingClientRect();
+    arcVec.copy(camera.position).normalize();
+    arcVec.y += 0.45;
+    arcVec.normalize();
+    const arcDir = { x: arcVec.x, y: arcVec.y, z: arcVec.z };
+    const now = performance.now();
+    const activeId = latest.current.модель.id;
+    const hoveredId = latest.current.hoveredModelId;
+    const reduce = reducedMotionQuery.matches;
+    let needsMore = false;
+
+    entriesRef.current.forEach((entry) => {
+      const isActive = entry.id === activeId;
+      const desiredMix = !isActive && hoveredId === entry.id ? 1 : 0;
+      if (reduce) {
+        entry.hoverMix = desiredMix;
+      } else {
+        const nextMix = шагСглаживанияНаведения(entry.hoverMix, desiredMix, delta, 15);
+        if (nextMix !== desiredMix) needsMore = true;
+        entry.hoverMix = nextMix;
+      }
+
+      let target: ТрансформацияСлота;
+      if (isActive) {
+        target = { position: { x: 0, y: 0, z: 0 }, scale: 1, rotationX: 0, rotationY: 0 };
+        targetQuat.copy(identityQuat);
+      } else {
+        const { pos, scale } = computeSlotPose(entry, canvasRect);
+        target = { position: pos, scale, rotationX: 0, rotationY: 0 };
+      }
+
+      if (entry.flyFrom) {
+        const rawT = (now - entry.flyStart) / FLY_DURATION_MS;
+        const ease = криваяПерелёта(rawT);
+        const tr = интерполироватьПерелёт(entry.flyFrom, target, rawT, 0.22, arcDir);
+        entry.wrapper.position.set(tr.position.x, tr.position.y, tr.position.z);
+        entry.wrapper.scale.setScalar(tr.scale);
+        entry.wrapper.quaternion.slerpQuaternions(entry.flyFromQuat, targetQuat, ease);
+        if (rawT >= 1) entry.flyFrom = null;
+        else needsMore = true;
+      } else {
+        применитьПозу(entry.wrapper, target.position, target.scale, targetQuat);
+      }
+      entry.wrapper.updateMatrix();
+      wrapperInvMat.copy(entry.wrapper.matrix).invert();
+      обновитьМатрицуОбъекта(entry.materials, wrapperInvMat);
+    });
+
+    if (needsMore) invalidate();
+  });
+
+  // Чистка мышью строго по активной центральной модели.
   useEffect(() => {
     const element = gl.domElement;
     const raycaster = new THREE.Raycaster();
@@ -529,8 +804,10 @@ function Управление({ root, настройки, onProgress, emitter }:
     const touchedMeshes = new Set<THREE.Object3D>();
     let strokeModelId = latest.current.модель.id;
     const pendingProbeMeshes = new Set<THREE.Object3D>();
+
     const syncProbeProgress = (forceReport = false) => {
-      if (!pendingProbeMeshes.size) return;
+      const entry = entriesRef.current.get(strokeModelId);
+      if (!entry || !pendingProbeMeshes.size) return;
       const pixelsByMesh = new Map<number, { data: Uint8ClampedArray; width: number; height: number }>();
       pendingProbeMeshes.forEach((mesh) => {
         const meshIndex = mesh.userData.cleanMeshIndex as number | undefined;
@@ -540,7 +817,7 @@ function Управление({ root, настройки, onProgress, emitter }:
         pixelsByMesh.set(meshIndex, { data: context.getImageData(0, 0, canvas.width, canvas.height).data, width: canvas.width, height: canvas.height });
       });
       pendingProbeMeshes.clear();
-      for (const probe of probes.current) {
+      for (const probe of entry.probes) {
         if (probe.cleaned) continue;
         const mask = pixelsByMesh.get(probe.meshIndex);
         if (!mask) continue;
@@ -548,21 +825,24 @@ function Управление({ root, настройки, onProgress, emitter }:
         const y = Math.max(0, Math.min(mask.height - 1, Math.floor((1 - probe.uv.y) * mask.height)));
         if (mask.data[(y * mask.width + x) * 4] >= ПОРОГ_МАСКИ_ПРОБЫ) {
           probe.cleaned = true;
-          cleanedCount.current++;
+          entry.cleanedCount++;
         }
       }
-      const progress = probes.current.length ? Math.min(ПОРОГ_ЗАВЕРШЕНИЯ, Math.round(cleanedCount.current / probes.current.length * 100)) : 0;
+      const progress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, ПОРОГ_ЗАВЕРШЕНИЯ);
       if (forceReport || progress >= ПОРОГ_ЗАВЕРШЕНИЯ - 2 || performance.now() - lastProgressUpdate > 120) {
         lastProgressUpdate = performance.now();
-        latest.current.onProgress(progress);
+        if (entry.id === latest.current.модель.id) latest.current.onProgress(progress);
       }
     };
+
     const dab = (event: PointerEvent, initial = false) => {
-      if (!root || latest.current.завершено) return;
+      if (!active || latest.current.модель.id !== strokeModelId) return;
+      const entry = entriesRef.current.get(strokeModelId);
+      if (!entry || entry.flyFrom || latest.current.завершено) return;
       const rect = element.getBoundingClientRect();
       mouse.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
       raycaster.setFromCamera(mouse, camera);
-      const hit = raycaster.intersectObject(root, true)[0];
+      const hit = raycaster.intersectObject(entry.root, true)[0];
       const cleanUv = hit ? получитьUVОчистки(hit) : null;
       if (!hit || !hit.face || !cleanUv) { lastDab.current = null; lastUv.current = null; lastMesh.current = null; return; }
       const worldPoint = hit.point.clone();
@@ -615,26 +895,50 @@ function Управление({ root, настройки, onProgress, emitter }:
       invalidate();
       if (now - lastProgressUpdate > 120) syncProbeProgress();
     };
-    const down = (event: PointerEvent) => { if (event.button === 0) { soundEngine.unlockAndPreload(); active = true; strokeModelId = latest.current.модель.id; touchedMeshes.clear(); lastDab.current = null; lastUv.current = null; lastMesh.current = null; dab(event, true); element.setPointerCapture?.(event.pointerId); } };
+
+    const down = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      const entry = entriesRef.current.get(latest.current.модель.id);
+      if (!entry || entry.flyFrom || latest.current.завершено) return;
+      soundEngine.unlockAndPreload();
+      active = true;
+      strokeModelId = entry.id;
+      touchedMeshes.clear();
+      pendingProbeMeshes.clear();
+      lastDab.current = null;
+      lastUv.current = null;
+      lastMesh.current = null;
+      dab(event, true);
+      element.setPointerCapture?.(event.pointerId);
+    };
     const move = (event: PointerEvent) => { if (active && (event.buttons & 1) !== 0) dab(event, false); };
+    const resetStroke = () => {
+      soundEngine.stopScrub();
+      touchedMeshes.clear();
+      pendingProbeMeshes.clear();
+      active = false;
+      lastDab.current = null;
+      lastUv.current = null;
+      lastMesh.current = null;
+    };
+    activeStrokeResetRef.current = resetStroke;
     const up = () => {
       soundEngine.stopScrub();
       if (active) {
         syncProbeProgress(true);
         touchedMeshes.forEach((mesh) => сохранитьМаскуМодели(strokeModelId, mesh));
       }
-      touchedMeshes.clear();
-      pendingProbeMeshes.clear();
-      active = false; lastDab.current = null; lastUv.current = null; lastMesh.current = null;
+      resetStroke();
     };
     const context = (event: Event) => event.preventDefault();
     element.addEventListener('pointerdown', down); element.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up); element.addEventListener('contextmenu', context);
-    return () => { soundEngine.stopScrub(); element.removeEventListener('pointerdown', down); element.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); element.removeEventListener('contextmenu', context); };
-  }, [gl, camera, root, emitter, invalidate]);
+    return () => { activeStrokeResetRef.current = null; resetStroke(); element.removeEventListener('pointerdown', down); element.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); element.removeEventListener('contextmenu', context); };
+  }, [gl, camera, emitter, invalidate]);
 
   useEffect(() => { scene.background = new THREE.Color(палитры[настройки.палитра].фон); }, [scene, настройки.палитра]);
-  return <>{root && <primitive object={root} key={настройки.модель.id} />}</>;
+
+  return <>{renderedEntries.map((entry) => <primitive key={entry.id} object={entry.wrapper} />)}</>;
 }
 
 function ВступительныйОблёт({ готово, завершено, модельId, controlsRef }: { готово: boolean; завершено: boolean; модельId: string; controlsRef: React.RefObject<OrbitControlsImpl | null> }) {
@@ -717,11 +1021,10 @@ function ВступительныйОблёт({ готово, завершено
 }
 
 export function ModelScene(props: Props) {
-  const [root, setRoot] = useState<THREE.Object3D | null>(null);
+  const [firstReady, setFirstReady] = useState(false);
   const emitter = useRef<((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь) => void) | null>(null);
   const controls = useRef<OrbitControlsImpl | null>(null);
-  const modelReady = useMemo(() => (r: THREE.Object3D | null) => setRoot(r), []);
-  const activeRoot = root && root.userData.cleanModelId === props.модель.id ? root : null;
+  const onFirstReady = useCallback((ready: boolean) => setFirstReady(ready), []);
   const bg = палитры[props.палитра].фон;
   return <Canvas className="game-canvas" frameloop="demand" camera={{ position: [0, 0, 4.6], fov: 38, near: 0.1, far: 30 }} dpr={[1, 1.1]} gl={{ antialias: true, alpha: false }} onCreated={({ gl }) => { gl.outputColorSpace = THREE.SRGBColorSpace; gl.toneMapping = THREE.NoToneMapping; }}>
     <color attach="background" args={[bg]} />
@@ -732,13 +1035,12 @@ export function ModelScene(props: Props) {
     <directionalLight position={[-4, 1, -2]} intensity={props.эффекты ? 0.95 : 0.45} color="#d0e0cc" />
     <directionalLight position={[-2, -4, -4]} intensity={props.эффекты ? 1.1 : 0.45} color="#f5e6cf" />
     <directionalLight position={[4, -1, -3]} intensity={props.эффекты ? 0.85 : 0.35} color="#e8efe2" />
+    <OrbitControls ref={controls} makeDefault enablePan={false} minDistance={2.6} maxDistance={8} minPolarAngle={0.1} maxPolarAngle={Math.PI - 0.1} rotateSpeed={0.7} zoomSpeed={0.65} mouseButtons={{ LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }} />
+    <ВступительныйОблёт готово={firstReady} завершено={props.завершено} модельId={props.модель.id} controlsRef={controls} />
     <Suspense fallback={null}>
-      <ЗагрузитьМодель config={props.модель} onReady={modelReady} />
-      <Управление root={activeRoot} настройки={props} onProgress={props.onProgress} emitter={emitter} />
+      <СценаМоделей настройки={props} onProgress={props.onProgress} emitter={emitter} onFirstReady={onFirstReady} />
       <ЧастицыГрязи emitter={emitter} />
     </Suspense>
-    <OrbitControls ref={controls} makeDefault enablePan={false} minDistance={2.6} maxDistance={8} minPolarAngle={0.1} maxPolarAngle={Math.PI - 0.1} rotateSpeed={0.7} zoomSpeed={0.65} mouseButtons={{ LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }} />
-    <ВступительныйОблёт готово={!!activeRoot} завершено={props.завершено} модельId={props.модель.id} controlsRef={controls} />
     {props.эффекты && <EffectComposer multisampling={0}><Bloom intensity={0.22} luminanceThreshold={0.85} mipmapBlur /><Vignette eskil={false} offset={0.24} darkness={0.18} /></EffectComposer>}
   </Canvas>;
 }

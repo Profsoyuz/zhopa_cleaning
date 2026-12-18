@@ -3,6 +3,7 @@ import { ModelScene } from '../game/ModelScene';
 import { models, палитры, ПОРОГ_ЗАВЕРШЕНИЯ, type Палитра } from '../game/models';
 import type { Грязь } from '../game/dirtShader';
 import { soundEngine } from '../game/soundEngine';
+import { нормализоватьПрогресс } from '../game/cleaningProgress';
 
 function КурсорКисти({ radius }: { radius: number }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -10,7 +11,7 @@ function КурсорКисти({ radius }: { radius: number }) {
     const move = (event: PointerEvent) => {
       const element = ref.current;
       if (!element) return;
-      const overCanvas = event.target instanceof Element && !!event.target.closest('.game-canvas');
+      const overCanvas = event.target instanceof Element && !!event.target.closest('.game-canvas') && (event.buttons & 2) === 0;
       element.style.opacity = overCanvas ? '1' : '0';
       element.style.transform = `translate3d(${event.clientX}px, ${event.clientY}px, 0) translate(-50%, -50%)`;
     };
@@ -25,38 +26,63 @@ export default function App() {
   const [modelIndex, setModelIndex] = useState(0);
   const [dirt, setDirt] = useState<Грязь>('слизь');
   const [radius, setRadius] = useState(0.38);
-  const [palette, setPalette] = useState<Палитра>('тростник');
+  const [palette, setPalette] = useState<Палитра>('сумерки');
   const [styled, setStyled] = useState(true);
   const [effects, setEffects] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reset, setReset] = useState(0);
   const [progress, setProgress] = useState(0);
+  const [progressMap, setProgressMap] = useState<Record<string, number>>({});
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [testPercentInput, setTestPercentInput] = useState('80');
   const [testTarget, setTestTarget] = useState<{ value: number; seq: number } | null>(null);
   const debugMode = useMemo(() => import.meta.env.DEV || new URLSearchParams(window.location.search).has('debug'), []);
   const progressByModel = useRef<Record<string, number>>({});
+  const slotRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const model = models[modelIndex];
   const onProgress = useCallback((value: number) => {
-    const cleaned = Math.max(0, Math.min(ПОРОГ_ЗАВЕРШЕНИЯ, value));
+    const cleaned = нормализоватьПрогресс(value, ПОРОГ_ЗАВЕРШЕНИЯ);
     progressByModel.current[model.id] = cleaned;
     setProgress(cleaned);
+    setProgressMap((prev) => (prev[model.id] === cleaned ? prev : { ...prev, [model.id]: cleaned }));
   }, [model.id]);
-  const settings = useMemo(() => ({ модель: model, грязь: dirt, радиус: radius, палитра: palette, стилизация: styled, эффекты: effects, сброс: reset, завершено: progress >= ПОРОГ_ЗАВЕРШЕНИЯ, тестПрогресса: testTarget }), [model, dirt, radius, palette, styled, effects, reset, progress, testTarget]);
+  const completedIds = useMemo(
+    () => models.filter((item) => (progressMap[item.id] ?? 0) >= ПОРОГ_ЗАВЕРШЕНИЯ).map((item) => item.id),
+    [progressMap],
+  );
+  const settings = useMemo(() => ({
+    модель: model,
+    грязь: dirt,
+    радиус: radius,
+    палитра: palette,
+    стилизация: styled,
+    эффекты: effects,
+    сброс: reset,
+    завершено: progress >= ПОРОГ_ЗАВЕРШЕНИЯ,
+    тестПрогресса: testTarget,
+    slotRefs,
+    hoveredModelId: hoveredId,
+    completedIds,
+  }), [model, dirt, radius, palette, styled, effects, reset, progress, testTarget, hoveredId, completedIds]);
 
   useEffect(() => {
     soundEngine.setEnabled(soundEnabled);
   }, [soundEnabled]);
 
   const changeModel = (index: number) => {
-    if (index !== modelIndex) soundEngine.playSwitch();
+    if (index === modelIndex) return;
+    soundEngine.playSwitch();
+    setHoveredId(null);
     setProgress(progressByModel.current[models[index].id] ?? 0);
     setTestTarget(null);
     setModelIndex(index);
   };
   const resetDirt = () => {
     soundEngine.playSwitch();
+    progressByModel.current[model.id] = 0;
     setProgress(0);
+    setProgressMap((prev) => ({ ...prev, [model.id]: 0 }));
     setTestTarget(null);
     setReset((v) => v + 1);
   };
@@ -64,7 +90,7 @@ export default function App() {
     event.preventDefault();
     const parsed = Number(testPercentInput);
     if (!Number.isFinite(parsed)) return;
-    const clamped = Math.max(0, Math.min(ПОРОГ_ЗАВЕРШЕНИЯ, Math.round(parsed)));
+    const clamped = Math.max(0, Math.min(100, Math.round(parsed)));
     setTestPercentInput(String(clamped));
     setTestTarget((prev) => ({ value: clamped, seq: (prev?.seq ?? 0) + 1 }));
   };
@@ -82,10 +108,28 @@ export default function App() {
       <h1>{model.title}</h1><p>{model.subtitle}</p>
     </section>
 
-    <nav className="model-dock" aria-label="Выбор предмета">
-      {models.map((item, i) => <button key={item.id} className={`model-tab ${i === modelIndex ? 'active' : ''}`} onClick={() => changeModel(i)}>
-        <span className="model-tab-index">0{i + 1}</span><span>{item.title}</span>{i === modelIndex && <span className="tab-dot" />}
-      </button>)}
+    <nav className="model-shelf" aria-label="Выбор предмета">
+      {models.map((item, i) => {
+        const isActive = i === modelIndex;
+        const isDone = (progressMap[item.id] ?? 0) >= ПОРОГ_ЗАВЕРШЕНИЯ;
+        return (
+          <button
+            key={item.id}
+            ref={(el) => { slotRefs.current[item.id] = el; }}
+            className={`model-slot ${isActive ? 'active' : ''} ${isDone ? 'done' : ''}`}
+            aria-label={item.title}
+            aria-pressed={isActive}
+            onClick={() => changeModel(i)}
+            onMouseEnter={() => { if (!isActive) setHoveredId(item.id); }}
+            onMouseLeave={() => setHoveredId((cur) => (cur === item.id ? null : cur))}
+            onFocus={() => { if (!isActive) setHoveredId(item.id); }}
+            onBlur={() => setHoveredId((cur) => (cur === item.id ? null : cur))}
+          >
+            {isDone && !isActive && <span className="slot-done" aria-hidden="true" />}
+            {!isActive && <span className="slot-tooltip">{item.title}</span>}
+          </button>
+        );
+      })}
     </nav>
 
     <aside className={`settings-card ${settingsOpen ? 'open' : ''}`}>
@@ -107,14 +151,14 @@ export default function App() {
     <div className="gesture-hint"><span className="mouse-glyph">⌖</span><span><b>ПРАВАЯ КНОПКА</b> вращать <i>·</i> <b>ЛЕВАЯ</b> оттирать</span></div>
 
     <section className={`care-card ${complete ? 'finished' : ''}`} aria-label="Прогресс очистки" aria-live="polite">
-      <div className="progress-track" role="progressbar" aria-label="Очистка предмета" aria-valuemin={0} aria-valuemax={ПОРОГ_ЗАВЕРШЕНИЯ} aria-valuenow={Math.round(progress)}><div className="progress-fill" style={{ width: `${progress / ПОРОГ_ЗАВЕРШЕНИЯ * 100}%` }} /></div>
+      <div className="progress-track" role="progressbar" aria-label="Очистка предмета" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress)}><div className="progress-fill" style={{ width: `${Math.min(100, progress)}%` }} /></div>
       <strong className="progress-percent">{Math.round(progress)}<small>%</small></strong>
       <button onClick={resetDirt} className="reset-button"><span>↺</span> Начать заново</button>
     </section>
 
     {debugMode && <form className="test-progress-pill" onSubmit={applyTestPercent}>
       <label htmlFor="test-percent-input">Тест %</label>
-      <input id="test-percent-input" type="number" min={0} max={ПОРОГ_ЗАВЕРШЕНИЯ} value={testPercentInput} onChange={(e) => setTestPercentInput(e.target.value)} />
+      <input id="test-percent-input" type="number" min={0} max={100} value={testPercentInput} onChange={(e) => setTestPercentInput(e.target.value)} />
       <button type="submit">Применить</button>
     </form>}
 

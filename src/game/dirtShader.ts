@@ -10,12 +10,13 @@ export function наложитьГрязь(material: THREE.Material, dirt: Гр�
     uCleanMask: { value: cleanMask },
     uCleanTexture: { value: cleanTexture ?? null },
     uHasCleanTexture: { value: cleanTexture ? 1 : 0 },
-    uForceClean: { value: 0 }
+    uForceClean: { value: 0 },
+    uWrapperMatrixInv: { value: new THREE.Matrix4() }
   };
   copy.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute vec2 cleanUv;\nvarying vec2 vCleanUv;\nvarying vec3 vWorldPoint;\nvarying vec3 vWorldNormal;');
-    shader.vertexShader = shader.vertexShader.replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvCleanUv = cleanUv;\nvWorldPoint = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWorldNormal = normalize(mat3(modelMatrix) * objectNormal);');
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nuniform mat4 uWrapperMatrixInv;\nattribute vec2 cleanUv;\nvarying vec2 vCleanUv;\nvarying vec3 vWorldPoint;\nvarying vec3 vWorldNormal;');
+    shader.vertexShader = shader.vertexShader.replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvCleanUv = cleanUv;\nvWorldPoint = (uWrapperMatrixInv * modelMatrix * vec4(transformed, 1.0)).xyz;\nvWorldNormal = normalize(mat3(modelMatrix) * objectNormal);');
     shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>
 varying vec2 vCleanUv;
 varying vec3 vWorldPoint;
@@ -65,7 +66,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(grayTone, diffuseColor.rgb, 1.3) * 
 `);
     shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.22, dirtMask * (uDirtKind == 0 ? 1.0 : 0.0));');
   };
-  copy.customProgramCacheKey = () => `болотная-грязь-v7-${dirt}-${cleanTexture ? 'с-текстурой-очистки' : 'обычная'}`;
+  copy.customProgramCacheKey = () => `болотная-грязь-v8-${dirt}-${cleanTexture ? 'с-текстурой-очистки' : 'обычная'}`;
   (copy as THREE.Material & { userData: Record<string, unknown> }).userData.cleanUniforms = uniforms;
   return copy;
 }
@@ -84,5 +85,13 @@ export function установитьЗавершение(materials: THREE.Materi
   for (const material of materials) {
     const uniforms = (material as THREE.Material & { userData: { cleanUniforms?: Record<string, { value: unknown }> } }).userData.cleanUniforms;
     if (uniforms?.uForceClean) uniforms.uForceClean.value = завершено ? 1 : 0;
+  }
+}
+
+export function обновитьМатрицуОбъекта(materials: THREE.Material[], inverseWrapperMatrix: THREE.Matrix4) {
+  for (const material of materials) {
+    const uniforms = (material as THREE.Material & { userData: { cleanUniforms?: Record<string, { value: unknown }> } }).userData.cleanUniforms;
+    const target = uniforms?.uWrapperMatrixInv?.value;
+    if (target instanceof THREE.Matrix4) target.copy(inverseWrapperMatrix);
   }
 }
