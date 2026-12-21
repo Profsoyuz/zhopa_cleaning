@@ -24,7 +24,7 @@ const SOUND_FILES: Record<SoundKey, string> = {
 const DUST_KEYS: SoundKey[] = ['dust-1', 'dust-2', 'dust-3', 'dust-4'];
 const SLIME_KEYS: SoundKey[] = ['slime-1', 'slime-2', 'slime-3', 'slime-4', 'slime-5'];
 
-export type MusicTrackId = 'ambient' | 'workshop' | 'jazzy';
+export type MusicTrackId = 'ambient' | 'workshop' | 'jazzy' | 'poppy' | 'poppy-midpass' | 'quircky';
 
 export interface MusicTrackConfig {
   id: MusicTrackId;
@@ -37,6 +37,9 @@ export const MUSIC_TRACKS: readonly MusicTrackConfig[] = [
   { id: 'ambient', label: 'Эмбиент', path: 'music/soma-ambient.mp3', volume: 0.22 },
   { id: 'workshop', label: 'Мастерская', path: 'music/great-so-far.ogg', volume: 0.16 },
   { id: 'jazzy', label: 'Джаз', path: 'music/jazzy-shop.ogg', volume: 0.16 },
+  { id: 'poppy', label: 'Поппи', path: 'music/poppy-shop.ogg', volume: 0.15 },
+  { id: 'poppy-midpass', label: 'Мидпасс', path: 'music/poppy-shop-midpass.ogg', volume: 0.16 },
+  { id: 'quircky', label: 'Пиано', path: 'music/quircky-shop.ogg', volume: 0.16 },
 ];
 
 export const getMusicTrack = (id: MusicTrackId): MusicTrackConfig =>

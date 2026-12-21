@@ -1,6 +1,7 @@
 node_modules/
 dist/
-assets/
+assets/*
+!assets/music/
 shiba/
 Модели/
 TODO_LATER.txt

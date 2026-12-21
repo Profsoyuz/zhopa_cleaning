@@ -37,7 +37,7 @@ npm run dev
 
 ## Аудио и атрибуция
 
-Музыкальные композиции `great-so-far.ogg` и `jazzy-shop.ogg` взяты из набора MVNA — Tim Reichert (`https://tim-reichert.com`, лицензия CC BY-NC 4.0).
+Музыкальные композиции `great-so-far.ogg`, `jazzy-shop.ogg`, `poppy-shop.ogg`, `poppy-shop-midpass.ogg` и `quircky-shop.ogg` (а также исходные файлы в `assets/music`) взяты из набора MVNA — Tim Reichert (`https://tim-reichert.com`, лицензия CC BY-NC 4.0).
 
 ## Прогресс и проверка
 
