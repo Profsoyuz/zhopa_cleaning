@@ -93,3 +93,14 @@ button { color: inherit; }
 .game-notices { position: absolute; z-index: 6; top: 70px; left: 50%; transform: translateX(-50%); width: min(90%, 460px); text-align: center; pointer-events: none; }
 .game-notices p { padding: 10px 14px; border-radius: 12px; background: #f8f6edf2; box-shadow: 0 4px 18px #4d594526; font-size: 13px; pointer-events: auto; }
 .game-notices button { cursor: pointer; }
+
+.music-credit { margin: 10px 0 0; color: #687360; font-size: 10px; line-height: 1.4; user-select: text; }
+.music-credit a { color: inherit; }
+.settings-card.open { max-height: min(76vh, calc(100vh - 84px)); overflow-y: auto; }
+
+.music-layers { margin: 12px 0 0; padding: 9px; border: 1px solid #d9ded0; border-radius: 9px; color: #656e61; font-size: 10px; }
+.music-layers legend { padding: 0 4px; }
+.layer-choice { display: flex; align-items: center; gap: 5px; padding: 3px 0; cursor: pointer; }
+.layer-choice input { accent-color: var(--accent); }
+.layer-celebration { margin-top: 5px; border-top: 1px solid #d9ded0; padding-top: 8px; }
+.music-layers small { display: block; margin-top: 7px; line-height: 1.35; color: #858b7c; }

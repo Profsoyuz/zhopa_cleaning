@@ -1,3 +1,5 @@
+import { DEFAULT_GREAT_SO_FAR_LAYERS, LayeredMusic, resolveGreatSoFarLayers, type GreatSoFarLayerId } from './layeredMusic';
+import { greatSoFarUrls } from './greatSoFarAssets';
 import type { Грязь } from './dirtShader';
 
 type SoundKey =
@@ -26,6 +28,8 @@ const SLIME_KEYS: SoundKey[] = ['slime-1', 'slime-2', 'slime-3', 'slime-4', 'sli
 
 export type MusicTrackId = 'ambient' | 'workshop' | 'jazzy' | 'poppy' | 'poppy-midpass' | 'quircky';
 
+export const DEFAULT_MUSIC_TRACK: MusicTrackId = 'workshop';
+
 export interface MusicTrackConfig {
   id: MusicTrackId;
   label: string;
@@ -33,20 +37,23 @@ export interface MusicTrackConfig {
   volume: number;
 }
 
+// A shared 6 dB lift preserves the relative balance between tracks.
+const MUSIC_GAIN_BOOST = 10 ** (6 / 20);
+
 export const MUSIC_TRACKS: readonly MusicTrackConfig[] = [
-  { id: 'ambient', label: 'Эмбиент', path: 'music/soma-ambient.mp3', volume: 0.22 },
-  { id: 'workshop', label: 'Мастерская', path: 'music/great-so-far.ogg', volume: 0.16 },
-  { id: 'jazzy', label: 'Джаз', path: 'music/jazzy-shop.ogg', volume: 0.16 },
-  { id: 'poppy', label: 'Поппи', path: 'music/poppy-shop.ogg', volume: 0.15 },
-  { id: 'poppy-midpass', label: 'Мидпасс', path: 'music/poppy-shop-midpass.ogg', volume: 0.16 },
-  { id: 'quircky', label: 'Пиано', path: 'music/quircky-shop.ogg', volume: 0.16 },
+  { id: 'ambient', label: 'Эмбиент', path: 'music/soma-ambient.mp3', volume: 0.22 * MUSIC_GAIN_BOOST },
+  { id: 'workshop', label: 'Мастерская', path: 'music/great-so-far.ogg', volume: 0.35 * MUSIC_GAIN_BOOST },
+  { id: 'jazzy', label: 'Джаз', path: 'music/jazzy-shop.ogg', volume: 0.16 * MUSIC_GAIN_BOOST },
+  { id: 'poppy', label: 'Поппи', path: 'music/poppy-shop.ogg', volume: 0.15 * MUSIC_GAIN_BOOST },
+  { id: 'poppy-midpass', label: 'Мидпасс', path: 'music/poppy-shop-midpass.ogg', volume: 0.16 * MUSIC_GAIN_BOOST },
+  { id: 'quircky', label: 'Пиано', path: 'music/quircky-shop.ogg', volume: 0.16 * MUSIC_GAIN_BOOST },
 ];
 
 export const getMusicTrack = (id: MusicTrackId): MusicTrackConfig =>
   MUSIC_TRACKS.find((track) => track.id === id) ?? MUSIC_TRACKS[0];
 
-export const resolveMusicTargetVolume = (soundEnabled: boolean, musicEnabled: boolean, trackId: MusicTrackId): number =>
-  soundEnabled && musicEnabled ? getMusicTrack(trackId).volume : 0;
+export const resolveMusicTargetVolume = (soundEnabled: boolean, musicEnabled: boolean, trackId: MusicTrackId, musicVolume = 1): number =>
+  soundEnabled && musicEnabled ? getMusicTrack(trackId).volume * Math.max(0, Math.min(1, musicVolume)) : 0;
 
 const publicAsset = (path: string) => `${import.meta.env.BASE_URL}${path.replace(/^\/+/, '')}`;
 
@@ -54,6 +61,8 @@ class SoundEngine {
   private ctx: AudioContext | null = null;
   private outputNode: AudioNode | null = null;
   private masterGain: GainNode | null = null;
+  private scrubGain: GainNode | null = null;
+  private scrubVolume = 0.5;
   private buffers = new Map<SoundKey, AudioBuffer>();
   private loading = new Map<SoundKey, Promise<AudioBuffer | null>>();
   private activeScrubNodes = new Set<{ gain: GainNode; source: AudioBufferSourceNode }>();
@@ -65,11 +74,17 @@ class SoundEngine {
   private preloaded = false;
   private wetRustleBuffer: AudioBuffer | null = null;
   private musicEnabled = true;
-  private musicTrack: MusicTrackId = 'ambient';
+  private musicTrack: MusicTrackId = DEFAULT_MUSIC_TRACK;
+  private musicVolume = 1;
   private bgmAudio: HTMLAudioElement | null = null;
   private bgmLoadedTrack: MusicTrackId | null = null;
   private bgmFadeTimer: number | null = null;
   private gestureUnlocked = false;
+  private layeredMusic: LayeredMusic | null = null;
+  private greatSoFarLayers: GreatSoFarLayerId[] = [...DEFAULT_GREAT_SO_FAR_LAYERS];
+  private celebrationEnabled = true;
+  private celebrationActive = false;
+  private celebrationTimer: ReturnType<typeof setTimeout> | null = null;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -86,6 +101,11 @@ class SoundEngine {
 
       const master = ctx.createGain();
       master.gain.value = this.enabled ? 0.85 : 0;
+
+      const scrubGain = ctx.createGain();
+      scrubGain.gain.value = this.scrubVolume;
+      scrubGain.connect(compressor);
+      this.scrubGain = scrubGain;
 
       compressor.connect(master);
       master.connect(ctx.destination);
@@ -147,17 +167,54 @@ class SoundEngine {
     this.syncMusic();
   }
 
+  setScrubVolume(volume: number) {
+    this.scrubVolume = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 0;
+    if (this.scrubGain && this.ctx) this.scrubGain.gain.setValueAtTime(this.scrubVolume, this.ctx.currentTime);
+  }
+
   setMusicEnabled(enabled: boolean) {
     this.musicEnabled = enabled;
-    if (enabled) this.gestureUnlocked = true;
+    this.syncMusic();
+  }
+
+  setMusicVolume(volume: number) {
+    this.musicVolume = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 0;
     this.syncMusic();
   }
 
   setMusicTrack(track: MusicTrackId) {
     if (this.musicTrack === track) return;
+    this.clearCelebration();
     this.musicTrack = track;
-    this.gestureUnlocked = true;
     this.syncMusic();
+  }
+
+  setGreatSoFarLayers(layers: readonly GreatSoFarLayerId[]) {
+    this.greatSoFarLayers = [...layers];
+    this.syncMusic();
+  }
+
+  setCelebrationEnabled(enabled: boolean) {
+    this.celebrationEnabled = enabled;
+    if (!enabled) { this.clearCelebration(); this.syncMusic(); }
+  }
+
+  private clearCelebration() {
+    if (this.celebrationTimer !== null) clearTimeout(this.celebrationTimer);
+    this.celebrationTimer = null;
+    this.celebrationActive = false;
+  }
+
+  private celebrateWithMusic() {
+    if (!this.celebrationEnabled || this.musicTrack !== 'workshop' || !this.enabled || !this.musicEnabled || !this.gestureUnlocked || this.musicVolume <= 0) return;
+    this.clearCelebration();
+    this.celebrationActive = true;
+    this.syncMusic();
+    this.celebrationTimer = setTimeout(() => {
+      this.celebrationTimer = null;
+      this.celebrationActive = false;
+      this.syncMusic();
+    }, 8000);
   }
 
   private ensureMusicElement(): HTMLAudioElement | null {
@@ -198,13 +255,26 @@ class SoundEngine {
   }
 
   private syncMusic() {
-    const targetVolume = resolveMusicTargetVolume(this.enabled, this.musicEnabled, this.musicTrack);
+    const targetVolume = resolveMusicTargetVolume(this.enabled, this.musicEnabled, this.musicTrack, this.musicVolume);
     if (targetVolume === 0) {
+      this.clearCelebration();
+      this.layeredMusic?.stop();
+      this.layeredMusic = null;
       this.fadeMusicTo(0, true);
       return;
     }
     if (!this.gestureUnlocked) return;
 
+    if (this.musicTrack === 'workshop') {
+      if (this.bgmAudio && !this.bgmAudio.paused) this.fadeMusicTo(0, true);
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+      if (!this.layeredMusic) this.layeredMusic = new LayeredMusic(ctx, (id) => greatSoFarUrls[id]);
+      this.layeredMusic.update(resolveGreatSoFarLayers(this.greatSoFarLayers, this.celebrationActive), targetVolume);
+      return;
+    }
+    this.layeredMusic?.stop();
+    this.layeredMusic = null;
     const audio = this.ensureMusicElement();
     if (!audio) return;
 
@@ -224,8 +294,8 @@ class SoundEngine {
     if (audio.paused) {
       void audio.play()
         .then(() => {
-          const activeTarget = resolveMusicTargetVolume(this.enabled, this.musicEnabled, this.musicTrack);
-          if (activeTarget > 0) this.fadeMusicTo(activeTarget, false);
+          const activeTarget = resolveMusicTargetVolume(this.enabled, this.musicEnabled, this.musicTrack, this.musicVolume);
+          if (activeTarget > 0 && this.musicTrack !== 'workshop') this.fadeMusicTo(activeTarget, false);
           else audio.pause();
         })
         .catch(() => {
@@ -258,7 +328,7 @@ class SoundEngine {
 
     this.unlockAndPreload();
     const ctx = this.ctx;
-    const out = this.outputNode;
+    const out = this.scrubGain;
     if (!ctx || !out) return;
 
     const key = this.pickNonRepeating(dirt === 'пыль' ? DUST_KEYS : SLIME_KEYS, dirt);
@@ -401,6 +471,7 @@ class SoundEngine {
 
   playFinish(modelId?: string) {
     this.stopScrub();
+    this.celebrateWithMusic();
     const epoch = ++this.finishEpoch;
     if (modelId === 'camera') void this.loadBuffer('camera-wind');
     this.playOneShot('finish', 0.72, () => {
@@ -411,9 +482,25 @@ class SoundEngine {
   }
 
   playSwitch() {
+    this.clearCelebration();
+    this.syncMusic();
     this.finishEpoch++;
     this.stopScrub();
     this.playOneShot('switch', 0.32);
+  }
+
+  /** Stop old audio when Vite replaces this module during a live preview. */
+  dispose() {
+    this.enabled = false;
+    this.musicEnabled = false;
+    this.finishEpoch++;
+    this.clearCelebration();
+    this.clearMusicFade();
+    this.stopScrub();
+    this.layeredMusic?.stop();
+    this.layeredMusic = null;
+    this.bgmAudio?.pause();
+    if (this.ctx) void this.ctx.close();
   }
 
   playUiClick() {
@@ -422,3 +509,5 @@ class SoundEngine {
 }
 
 export const soundEngine = new SoundEngine();
+
+if (import.meta.hot) import.meta.hot.dispose(() => soundEngine.dispose());
