@@ -198,7 +198,7 @@ class SoundEngine {
     // outputLatency is not supported everywhere; never move visuals ahead of the audio clock.
     const outputLatency = Number.isFinite(ctx.outputLatency) ? Math.min(0.2, Math.max(0, ctx.outputLatency)) : 0;
     // Give the music a short head start before revealing the scene.
-    return { context: ctx, time: startTime + outputLatency + 0.2 } satisfies AudioStartCue;
+    return { context: ctx, time: startTime + outputLatency + 0.3 } satisfies AudioStartCue;
   }
 
   setEnabled(enabled: boolean) {
