@@ -12,6 +12,7 @@ test('cattroller has its own completion threshold and model saves are versioned'
     const { models, ПОРОГ_ЗАВЕРШЕНИЯ } = await server.ssrLoadModule('/src/game/models.ts');
     const cattroller = models.find((model: { id: string }) => model.id === 'cattroller');
     assert.equal(cattroller?.completionThreshold, 66);
+    assert.equal(cattroller?.finishAtDisplayPercent, 66);
     assert.equal(cattroller?.defaultDirt, 'пыль');
     assert.equal(ПОРОГ_ЗАВЕРШЕНИЯ, 75);
     assert.ok(models.every((model: { saveVersion: number }) => Number.isInteger(model.saveVersion) && model.saveVersion > 0));

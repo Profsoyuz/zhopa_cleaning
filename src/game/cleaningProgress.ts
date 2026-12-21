@@ -14,14 +14,16 @@ export function оценитьЧистотуМаски(maskValue: number): numbe
 }
 
 /** Отображает прогресс относительно порога, плавно доходя до 100%. */
-export function нормализоватьПрогресс(rawPercent: number, threshold = ПОРОГ_ЗАВЕРШЕНИЯ): number {
+export function нормализоватьПрогресс(rawPercent: number, threshold = ПОРОГ_ЗАВЕРШЕНИЯ, finishAtDisplayPercent = 100): number {
   if (threshold <= 0) return rawPercent > 0 ? 100 : 0;
   const ratio = Math.max(0, Math.min(1, rawPercent / threshold));
-  return ratio >= 1 ? 100 : Math.min(99, Math.round(ratio * 100));
+  const displayed = Math.round(ratio * 100);
+  if (ratio >= 1 || (finishAtDisplayPercent < 100 && displayed >= finishAtDisplayPercent)) return 100;
+  return Math.min(99, displayed);
 }
 
 /** Оценивает процент очистки по сумме частично очищенных пробников. */
-export function рассчитатьПрогрессОчистки(cleanedCount: number, totalProbes: number, threshold = ПОРОГ_ЗАВЕРШЕНИЯ): number {
+export function рассчитатьПрогрессОчистки(cleanedCount: number, totalProbes: number, threshold = ПОРОГ_ЗАВЕРШЕНИЯ, finishAtDisplayPercent = 100): number {
   if (totalProbes <= 0) return 0;
-  return нормализоватьПрогресс((cleanedCount / totalProbes) * 100, threshold);
+  return нормализоватьПрогресс((cleanedCount / totalProbes) * 100, threshold, finishAtDisplayPercent);
 }

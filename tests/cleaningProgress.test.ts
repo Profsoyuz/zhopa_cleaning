@@ -40,3 +40,13 @@ test('a 66 percent model threshold reaches completion earlier without changing t
   assert.equal(рассчитатьПрогрессОчистки(660, 1000, 66), 100);
   assert.equal(рассчитатьПрогрессОчистки(660, 1000), 88);
 });
+
+
+test('cattroller completes when its previously displayed progress reaches 66 percent', () => {
+  // With 66 as the display scale, 42.9 raw coverage displays 65%.
+  assert.equal(нормализоватьПрогресс(42.9, 66, 66), 65);
+  assert.equal(нормализоватьПрогресс(43.56, 66, 66), 100);
+  // A saved game that previously displayed 69% now completes on reload.
+  assert.equal(нормализоватьПрогресс(45.54, 66, 66), 100);
+  assert.equal(нормализоватьПрогресс(45.54, 66), 69);
+});

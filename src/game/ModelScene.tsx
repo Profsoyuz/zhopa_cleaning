@@ -14,6 +14,7 @@ import { восстановитьМаску, сохранитьМаскуМод�
 import { оценитьЧистотуМаски, рассчитатьПрогрессОчистки } from './cleaningProgress';
 import { soundEngine } from './soundEngine';
 import { createStrokeCheckpoint } from './strokeCheckpoint';
+import { shouldApplyDab } from './brushDab';
 import {
   экранВМирСлота,
   целевойМасштабСлота,
@@ -52,6 +53,7 @@ type LoadedEntry = {
   cleanedCount: number;
   modelScale: number;
   completionThreshold: number;
+  finishAtDisplayPercent: number;
   flyFrom: ТрансформацияСлота | null;
   flyFromQuat: THREE.Quaternion;
   flyStart: number;
@@ -380,6 +382,7 @@ function подготовитьКорневойОбъект(config: ModelConfig,
     cleanedCount,
     modelScale: config.scale,
     completionThreshold: config.completionThreshold ?? ПОРОГ_ЗАВЕРШЕНИЯ,
+    finishAtDisplayPercent: config.finishAtDisplayPercent ?? 100,
     flyFrom: null,
     flyFromQuat: new THREE.Quaternion(),
     flyStart: 0,
@@ -532,15 +535,15 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       const isActive = entry.id === cur.модель.id;
       entry.wasActive = isActive;
       cur.onLoadState(entry.id, 'ready');
-      cur.onModelProgress(entry.id, рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold));
+      cur.onModelProgress(entry.id, рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent));
       обновитьГрязь(entry.materials, cur.грязьПоМоделям[entry.id] ?? models.find((model) => model.id === entry.id)?.defaultDirt ?? 'слизь', cur.стилизация);
-      const isDone = cur.completedIds.includes(entry.id) || рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold) >= 100;
+      const isDone = cur.completedIds.includes(entry.id) || рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent) >= 100;
       if (isDone) completedModels.current.add(entry.id);
       установитьЗавершение(entry.materials, isDone);
 
       if (isActive) {
         применитьПозу(entry.wrapper, { x: 0, y: 0, z: 0 }, 1, identityQuat);
-        const initialProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold);
+        const initialProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent);
         cur.onProgress(initialProgress);
         onFirstReady(true);
       } else {
@@ -623,7 +626,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
         startedFly = true;
       }
       if (shouldBeActive) {
-        const currentProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold);
+        const currentProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent);
         if (currentProgress >= 100) completedModels.current.add(entry.id);
         latest.current.onProgress(currentProgress);
       }
@@ -701,7 +704,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
     entry.cleanedCount = 0;
 
     const total = entry.probes.length;
-    const targetCount = (Math.max(0, Math.min(100, target.value)) / 100) * (entry.completionThreshold / 100) * total;
+    const targetCount = (Math.max(0, Math.min(entry.finishAtDisplayPercent, target.value)) / 100) * (entry.completionThreshold / 100) * total;
     if (target.value < 100) completedModels.current.delete(настройки.модель.id);
     const ordered = entry.probes
       .map((probe, idx) => ({ idx, key: probe.point.x + probe.point.y * 0.35 + probe.point.z * 0.25 }))
@@ -745,7 +748,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       (mesh.userData.cleanMask as THREE.Texture).needsUpdate = true;
       сохранитьМаскуМодели(настройки.модель.id, настройки.модель.saveVersion, mesh);
     });
-    const actualProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, total, entry.completionThreshold);
+    const actualProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, total, entry.completionThreshold, entry.finishAtDisplayPercent);
     установитьЗавершение(entry.materials, actualProgress >= 100);
     обновитьГрязь(entry.materials, настройки.грязь, настройки.стилизация);
     latest.current.onProgress(actualProgress);
@@ -820,6 +823,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
     let active = false;
     let lastProgressUpdate = 0;
     let lastParticleTime = 0;
+    let lastDabTime = 0;
     let strokeModelId = latest.current.модель.id;
     let strokeModelVersion = latest.current.модель.saveVersion;
     const checkpoint = createStrokeCheckpoint<THREE.Object3D>((mesh) => сохранитьМаскуМодели(strokeModelId, strokeModelVersion, mesh));
@@ -847,7 +851,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
         entry.cleanedCount += next - probe.cleanliness;
         probe.cleanliness = next;
       }
-      const progress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold);
+      const progress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent);
       if (forceReport || progress >= 98 || performance.now() - lastProgressUpdate > 120) {
         lastProgressUpdate = performance.now();
         latest.current.onModelProgress(entry.id, progress);
@@ -870,12 +874,14 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       const spacing = radius * 0.48;
       const previous = lastDab.current;
       const distance = previous ? previous.distanceTo(worldPoint) : 0;
-      if (!initial && previous && lastMesh.current === hit.object && distance < spacing) return;
+      const now = performance.now();
+      if (!initial && previous && lastMesh.current === hit.object &&
+          !shouldApplyDab(distance, spacing, now - lastDabTime, entry.id === 'cattroller')) return;
+      lastDabTime = now;
 
       checkpoint.mark(hit.object);
       pendingProbeMeshes.add(hit.object);
       const worldNormal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
-      const now = performance.now();
       if (now - lastParticleTime > 28) { emitter.current?.(worldPoint, worldNormal, latest.current.грязь); lastParticleTime = now; }
 
       const canvas = hit.object.userData.cleanCanvas as HTMLCanvasElement | undefined;
