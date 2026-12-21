@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ModelScene } from '../game/ModelScene';
-import { models, палитры, ПОРОГ_ЗАВЕРШЕНИЯ, type Палитра } from '../game/models';
+import { models, палитры, type Палитра } from '../game/models';
 import type { Грязь } from '../game/dirtShader';
 import { soundEngine } from '../game/soundEngine';
-import { нормализоватьПрогресс } from '../game/cleaningProgress';
 import { естьОшибкаХранения } from '../game/cleaningStore';
 
 function КурсорКисти({ radius }: { radius: number }) {
@@ -48,7 +47,7 @@ export default function App() {
   const dirt = dirtByModel[model.id] ?? model.defaultDirt ?? 'слизь';
   const setDirt = (value: Грязь) => setDirtByModel((prev) => ({ ...prev, [model.id]: value }));
   const onProgress = useCallback((value: number) => {
-    const cleaned = нормализоватьПрогресс(value, ПОРОГ_ЗАВЕРШЕНИЯ);
+    const cleaned = Math.max(0, Math.min(100, Math.round(value)));
     progressByModel.current[model.id] = cleaned;
     setProgress(cleaned);
     setProgressMap((prev) => (prev[model.id] === cleaned ? prev : { ...prev, [model.id]: cleaned }));
@@ -67,7 +66,7 @@ export default function App() {
     return () => window.removeEventListener('cleaning-storage-error', failed);
   }, []);
   const completedIds = useMemo(
-    () => models.filter((item) => (progressMap[item.id] ?? 0) >= ПОРОГ_ЗАВЕРШЕНИЯ).map((item) => item.id),
+    () => models.filter((item) => (progressMap[item.id] ?? 0) >= 100).map((item) => item.id),
     [progressMap],
   );
   const settings = useMemo(() => ({
@@ -79,7 +78,7 @@ export default function App() {
     стилизация: styled,
     эффекты: effects,
     сброс: reset,
-    завершено: progress >= ПОРОГ_ЗАВЕРШЕНИЯ,
+    завершено: progress >= 100,
     тестПрогресса: testTarget,
     slotRefs,
     hoveredModelId: hoveredId,
@@ -114,7 +113,7 @@ export default function App() {
     setTestPercentInput(String(clamped));
     setTestTarget((prev) => ({ value: clamped, seq: (prev?.seq ?? 0) + 1 }));
   };
-  const complete = progress >= ПОРОГ_ЗАВЕРШЕНИЯ;
+  const complete = progress >= 100;
 
   return <main className="app-shell" style={{ '--wash': палитры[palette].фон, '--accent': палитры[palette].акцент } as React.CSSProperties}>
     <ModelScene {...settings} onProgress={onProgress} onModelProgress={onModelProgress} onLoadState={onLoadState} retry={retry} />
@@ -136,7 +135,7 @@ export default function App() {
     <nav className="model-shelf" aria-label="Выбор предмета">
       {models.map((item, i) => {
         const isActive = i === modelIndex;
-        const isDone = (progressMap[item.id] ?? 0) >= ПОРОГ_ЗАВЕРШЕНИЯ;
+        const isDone = (progressMap[item.id] ?? 0) >= 100;
         return (
           <button
             key={item.id}

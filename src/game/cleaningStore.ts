@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 /** Masks remain available in memory if browser storage is unavailable. */
-type СохранённаяМаска = { id: string; meshIndex: number; width: number; height: number; pixels: Uint8Array };
+type СохранённаяМаска = { id: string; meshIndex: number; version?: number; width: number; height: number; pixels: Uint8Array };
 const маскиПоМоделям = new Map<string, Map<number, СохранённаяМаска>>();
 let dbPromise: Promise<IDBDatabase> | undefined;
 let initialLoad: Promise<void> | undefined;
@@ -64,7 +64,7 @@ function enqueue(operation: (store: IDBObjectStore) => void) {
   });
 }
 
-export function сохранитьМаскуМодели(id: string, object: THREE.Object3D) {
+export function сохранитьМаскуМодели(id: string, version: number, object: THREE.Object3D) {
   if (!(object instanceof THREE.Mesh)) return;
   const canvas = object.userData.cleanCanvas as HTMLCanvasElement | undefined;
   const meshIndex = object.userData.cleanMeshIndex as number | undefined;
@@ -73,16 +73,16 @@ export function сохранитьМаскуМодели(id: string, object: THR
   const rgba = context.getImageData(0, 0, canvas.width, canvas.height).data;
   const pixels = new Uint8Array(canvas.width * canvas.height);
   for (let i = 0; i < pixels.length; i++) pixels[i] = rgba[i * 4];
-  const saved = { id, meshIndex, width: canvas.width, height: canvas.height, pixels };
+  const saved = { id, meshIndex, version, width: canvas.width, height: canvas.height, pixels };
   let masks = маскиПоМоделям.get(id);
   if (!masks) { masks = new Map(); маскиПоМоделям.set(id, masks); }
   masks.set(meshIndex, saved);
   enqueue((store) => { store.put(saved); });
 }
 
-export function восстановитьМаску(id: string, meshIndex: number, canvas: HTMLCanvasElement) {
+export function восстановитьМаску(id: string, version: number, meshIndex: number, canvas: HTMLCanvasElement) {
   const saved = маскиПоМоделям.get(id)?.get(meshIndex);
-  if (!saved || saved.width !== canvas.width || saved.height !== canvas.height) return false;
+  if (!saved || (saved.version ?? 1) !== version || saved.width !== canvas.width || saved.height !== canvas.height) return false;
   const context = canvas.getContext('2d');
   if (!context) return false;
   const image = context.createImageData(canvas.width, canvas.height);

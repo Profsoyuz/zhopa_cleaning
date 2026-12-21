@@ -11,8 +11,9 @@ import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { палитры, models, ПОРОГ_ЗАВЕРШЕНИЯ, type ModelConfig, type Палитра } from './models';
 import { наложитьГрязь, обновитьГрязь, обновитьМатрицуОбъекта, установитьЗавершение, type Грязь } from './dirtShader';
 import { восстановитьМаску, сохранитьМаскуМодели, сброситьМаскиМодели, загрузитьМаски } from './cleaningStore';
-import { рассчитатьПрогрессОчистки } from './cleaningProgress';
+import { оценитьЧистотуМаски, рассчитатьПрогрессОчистки } from './cleaningProgress';
 import { soundEngine } from './soundEngine';
+import { createStrokeCheckpoint } from './strokeCheckpoint';
 import {
   экранВМирСлота,
   целевойМасштабСлота,
@@ -40,7 +41,7 @@ type Настройки = {
   completedIds: string[];
 };
 type Props = Настройки & { onProgress: (value: number) => void; onModelProgress: (id: string, value: number) => void; onLoadState: (id: string, state: 'loading' | 'ready' | 'error') => void; retry: number };
-type Пробник = { point: THREE.Vector3; normal: THREE.Vector3; uv: THREE.Vector2; meshIndex: number; cleaned: boolean };
+type Пробник = { point: THREE.Vector3; normal: THREE.Vector3; uv: THREE.Vector2; meshIndex: number; cleanliness: number };
 type Излучатель = { current: ((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь) => void) | null };
 type LoadedEntry = {
   id: string;
@@ -50,6 +51,7 @@ type LoadedEntry = {
   materials: THREE.Material[];
   cleanedCount: number;
   modelScale: number;
+  completionThreshold: number;
   flyFrom: ТрансформацияСлота | null;
   flyFromQuat: THREE.Quaternion;
   flyStart: number;
@@ -290,7 +292,7 @@ function создатьПробники(root: THREE.Object3D, modelId: string, c
     const r = Math.sqrt(random()), s = random();
     const point = tri.a.clone().multiplyScalar(1 - r).addScaledVector(tri.b, r * (1 - s)).addScaledVector(tri.c, r * s);
     const uv = tri.uvA.clone().multiplyScalar(1 - r).addScaledVector(tri.uvB, r * (1 - s)).addScaledVector(tri.uvC, r * s);
-    samples.push({ point, normal: tri.normal, uv, meshIndex: tri.meshIndex, cleaned: false });
+    samples.push({ point, normal: tri.normal, uv, meshIndex: tri.meshIndex, cleanliness: 0 });
   }
   return samples;
 }
@@ -334,7 +336,7 @@ function подготовитьКорневойОбъект(config: ModelConfig,
     const meshIndex = root.userData.cleanMeshCount ?? 0;
     root.userData.cleanMeshCount = meshIndex + 1;
     child.userData.cleanMeshIndex = meshIndex;
-    восстановитьМаску(config.id, meshIndex, canvas);
+    восстановитьМаску(config.id, config.saveVersion, meshIndex, canvas);
     const mask = new THREE.CanvasTexture(canvas); mask.colorSpace = THREE.NoColorSpace; mask.generateMipmaps = false; mask.minFilter = THREE.LinearFilter; mask.magFilter = THREE.LinearFilter;
     child.userData.cleanCanvas = canvas; child.userData.cleanContext = context; child.userData.cleanMask = mask;
     child.castShadow = true;
@@ -365,9 +367,9 @@ function подготовитьКорневойОбъект(config: ModelConfig,
     const canvas = mesh.userData.cleanCanvas as HTMLCanvasElement;
     const x = Math.max(0, Math.min(canvas.width - 1, Math.floor(probe.uv.x * canvas.width)));
     const y = Math.max(0, Math.min(canvas.height - 1, Math.floor((1 - probe.uv.y) * canvas.height)));
-    probe.cleaned = pixels[(y * canvas.width + x) * 4] >= ПОРОГ_МАСКИ_ПРОБЫ;
+    probe.cleanliness = оценитьЧистотуМаски(pixels[(y * canvas.width + x) * 4]);
   });
-  const cleanedCount = probes.filter((probe) => probe.cleaned).length;
+  const cleanedCount = probes.reduce((sum, probe) => sum + probe.cleanliness, 0);
 
   return {
     id: config.id,
@@ -377,6 +379,7 @@ function подготовитьКорневойОбъект(config: ModelConfig,
     materials,
     cleanedCount,
     modelScale: config.scale,
+    completionThreshold: config.completionThreshold ?? ПОРОГ_ЗАВЕРШЕНИЯ,
     flyFrom: null,
     flyFromQuat: new THREE.Quaternion(),
     flyStart: 0,
@@ -529,15 +532,15 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       const isActive = entry.id === cur.модель.id;
       entry.wasActive = isActive;
       cur.onLoadState(entry.id, 'ready');
-      cur.onModelProgress(entry.id, рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, ПОРОГ_ЗАВЕРШЕНИЯ));
+      cur.onModelProgress(entry.id, рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold));
       обновитьГрязь(entry.materials, cur.грязьПоМоделям[entry.id] ?? models.find((model) => model.id === entry.id)?.defaultDirt ?? 'слизь', cur.стилизация);
-      const isDone = cur.completedIds.includes(entry.id) || рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, ПОРОГ_ЗАВЕРШЕНИЯ) >= ПОРОГ_ЗАВЕРШЕНИЯ;
+      const isDone = cur.completedIds.includes(entry.id) || рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold) >= 100;
       if (isDone) completedModels.current.add(entry.id);
       установитьЗавершение(entry.materials, isDone);
 
       if (isActive) {
         применитьПозу(entry.wrapper, { x: 0, y: 0, z: 0 }, 1, identityQuat);
-        const initialProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, ПОРОГ_ЗАВЕРШЕНИЯ);
+        const initialProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold);
         cur.onProgress(initialProgress);
         onFirstReady(true);
       } else {
@@ -620,8 +623,8 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
         startedFly = true;
       }
       if (shouldBeActive) {
-        const currentProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, ПОРОГ_ЗАВЕРШЕНИЯ);
-        if (currentProgress >= ПОРОГ_ЗАВЕРШЕНИЯ) completedModels.current.add(entry.id);
+        const currentProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold);
+        if (currentProgress >= 100) completedModels.current.add(entry.id);
         latest.current.onProgress(currentProgress);
       }
     });
@@ -637,7 +640,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
     invalidate();
   }, [настройки.грязьПоМоделям, настройки.стилизация, renderedEntries, invalidate]);
 
-  // Завершение 90% и звук финала только для активной модели.
+  // Автоматическое завершение и звук финала только для активной модели.
   useEffect(() => {
     const activeEntry = entriesRef.current.get(настройки.модель.id);
     if (!activeEntry) return;
@@ -652,6 +655,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
   // Сброс активного предмета.
   useEffect(() => {
     if (previousReset.current !== настройки.сброс) {
+      activeStrokeResetRef.current?.();
       previousReset.current = настройки.сброс;
       const entry = entriesRef.current.get(настройки.модель.id);
       completedModels.current.delete(настройки.модель.id);
@@ -662,7 +666,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
           const canvas = item.userData.cleanCanvas as HTMLCanvasElement | undefined;
           if (context && canvas) { context.fillStyle = '#000'; context.fillRect(0, 0, canvas.width, canvas.height); (item.userData.cleanMask as THREE.Texture).needsUpdate = true; }
         });
-        entry.probes.forEach((probe) => { probe.cleaned = false; });
+        entry.probes.forEach((probe) => { probe.cleanliness = 0; });
         entry.cleanedCount = 0;
         установитьЗавершение(entry.materials, false);
         обновитьГрязь(entry.materials, настройки.грязь, настройки.стилизация);
@@ -693,12 +697,12 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       }
     });
     сброситьМаскиМодели(настройки.модель.id);
-    entry.probes.forEach((probe) => { probe.cleaned = false; });
+    entry.probes.forEach((probe) => { probe.cleanliness = 0; });
     entry.cleanedCount = 0;
 
     const total = entry.probes.length;
-    const targetCount = Math.round((Math.max(0, Math.min(100, target.value)) / 100) * total);
-    if (target.value < ПОРОГ_ЗАВЕРШЕНИЯ) completedModels.current.delete(настройки.модель.id);
+    const targetCount = (Math.max(0, Math.min(100, target.value)) / 100) * (entry.completionThreshold / 100) * total;
+    if (target.value < 100) completedModels.current.delete(настройки.модель.id);
     const ordered = entry.probes
       .map((probe, idx) => ({ idx, key: probe.point.x + probe.point.y * 0.35 + probe.point.z * 0.25 }))
       .sort((a, b) => a.key - b.key)
@@ -717,8 +721,8 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
         if (!mask) continue;
         const x = Math.max(0, Math.min(mask.width - 1, Math.floor(probe.uv.x * mask.width)));
         const y = Math.max(0, Math.min(mask.height - 1, Math.floor((1 - probe.uv.y) * mask.height)));
-        probe.cleaned = mask.data[(y * mask.width + x) * 4] >= ПОРОГ_МАСКИ_ПРОБЫ;
-        if (probe.cleaned) count++;
+        probe.cleanliness = оценитьЧистотуМаски(mask.data[(y * mask.width + x) * 4]);
+        count += probe.cleanliness;
       }
       entry.cleanedCount = count;
     };
@@ -728,7 +732,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       for (const idx of ordered) {
         if (quota <= 0) break;
         const probe = entry.probes[idx];
-        if (probe.cleaned) continue;
+        if (probe.cleanliness >= 1) continue;
         const mesh = meshes.get(probe.meshIndex);
         if (!mesh) continue;
         нарисоватьМазокМаски(mesh, probe.uv, 0.11, true);
@@ -739,10 +743,10 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
 
     meshes.forEach((mesh) => {
       (mesh.userData.cleanMask as THREE.Texture).needsUpdate = true;
-      сохранитьМаскуМодели(настройки.модель.id, mesh);
+      сохранитьМаскуМодели(настройки.модель.id, настройки.модель.saveVersion, mesh);
     });
-    const actualProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, total, ПОРОГ_ЗАВЕРШЕНИЯ);
-    установитьЗавершение(entry.materials, actualProgress >= ПОРОГ_ЗАВЕРШЕНИЯ);
+    const actualProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, total, entry.completionThreshold);
+    установитьЗавершение(entry.materials, actualProgress >= 100);
     обновитьГрязь(entry.materials, настройки.грязь, настройки.стилизация);
     latest.current.onProgress(actualProgress);
     invalidate();
@@ -816,8 +820,9 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
     let active = false;
     let lastProgressUpdate = 0;
     let lastParticleTime = 0;
-    const touchedMeshes = new Set<THREE.Object3D>();
     let strokeModelId = latest.current.модель.id;
+    let strokeModelVersion = latest.current.модель.saveVersion;
+    const checkpoint = createStrokeCheckpoint<THREE.Object3D>((mesh) => сохранитьМаскуМодели(strokeModelId, strokeModelVersion, mesh));
     const pendingProbeMeshes = new Set<THREE.Object3D>();
 
     const syncProbeProgress = (forceReport = false) => {
@@ -833,18 +838,17 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       });
       pendingProbeMeshes.clear();
       for (const probe of entry.probes) {
-        if (probe.cleaned) continue;
+        if (probe.cleanliness >= 1) continue;
         const mask = pixelsByMesh.get(probe.meshIndex);
         if (!mask) continue;
         const x = Math.max(0, Math.min(mask.width - 1, Math.floor(probe.uv.x * mask.width)));
         const y = Math.max(0, Math.min(mask.height - 1, Math.floor((1 - probe.uv.y) * mask.height)));
-        if (mask.data[(y * mask.width + x) * 4] >= ПОРОГ_МАСКИ_ПРОБЫ) {
-          probe.cleaned = true;
-          entry.cleanedCount++;
-        }
+        const next = оценитьЧистотуМаски(mask.data[(y * mask.width + x) * 4]);
+        entry.cleanedCount += next - probe.cleanliness;
+        probe.cleanliness = next;
       }
-      const progress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, ПОРОГ_ЗАВЕРШЕНИЯ);
-      if (forceReport || progress >= ПОРОГ_ЗАВЕРШЕНИЯ - 2 || performance.now() - lastProgressUpdate > 120) {
+      const progress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold);
+      if (forceReport || progress >= 98 || performance.now() - lastProgressUpdate > 120) {
         lastProgressUpdate = performance.now();
         latest.current.onModelProgress(entry.id, progress);
         if (entry.id === latest.current.модель.id) latest.current.onProgress(progress);
@@ -868,7 +872,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       const distance = previous ? previous.distanceTo(worldPoint) : 0;
       if (!initial && previous && lastMesh.current === hit.object && distance < spacing) return;
 
-      touchedMeshes.add(hit.object);
+      checkpoint.mark(hit.object);
       pendingProbeMeshes.add(hit.object);
       const worldNormal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
       const now = performance.now();
@@ -919,7 +923,8 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       soundEngine.unlockAndPreload();
       active = true;
       strokeModelId = entry.id;
-      touchedMeshes.clear();
+      strokeModelVersion = latest.current.модель.saveVersion;
+      checkpoint.clear();
       pendingProbeMeshes.clear();
       lastDab.current = null;
       lastUv.current = null;
@@ -930,7 +935,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
     const move = (event: PointerEvent) => { if (active && (event.buttons & 1) !== 0) dab(event, false); };
     const resetStroke = () => {
       soundEngine.stopScrub();
-      touchedMeshes.clear();
+      checkpoint.clear();
       pendingProbeMeshes.clear();
       active = false;
       lastDab.current = null;
@@ -941,15 +946,19 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       soundEngine.stopScrub();
       if (active) {
         syncProbeProgress(true);
-        touchedMeshes.forEach((mesh) => сохранитьМаскуМодели(strokeModelId, mesh));
+        checkpoint.flush();
       }
       resetStroke();
     };
     activeStrokeResetRef.current = up;
     const context = (event: Event) => event.preventDefault();
+    // Save dirty meshes during long strokes too; writes are asynchronous and best effort.
+    const checkpointTimer = window.setInterval(() => { if (active) checkpoint.flush(); }, 2000);
+    const onVisibilityChange = () => { if (document.hidden && active) checkpoint.flush(); };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     element.addEventListener('pointerdown', down); element.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up); window.addEventListener('pagehide', up); element.addEventListener('contextmenu', context);
-    return () => { activeStrokeResetRef.current = null; up(); element.removeEventListener('pointerdown', down); element.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); window.removeEventListener('pagehide', up); element.removeEventListener('contextmenu', context); };
+    return () => { activeStrokeResetRef.current = null; up(); window.clearInterval(checkpointTimer); document.removeEventListener('visibilitychange', onVisibilityChange); element.removeEventListener('pointerdown', down); element.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); window.removeEventListener('pagehide', up); element.removeEventListener('contextmenu', context); };
   }, [gl, camera, emitter, invalidate]);
 
   useEffect(() => { scene.background = new THREE.Color(палитры[настройки.палитра].фон); }, [scene, настройки.палитра]);
