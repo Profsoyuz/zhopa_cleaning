@@ -104,3 +104,12 @@ button { color: inherit; }
 .layer-choice input { accent-color: var(--accent); }
 .layer-celebration { margin-top: 5px; border-top: 1px solid #d9ded0; padding-top: 8px; }
 .music-layers small { display: block; margin-top: 7px; line-height: 1.35; color: #858b7c; }
+
+/* Temporary start screen; artwork and final design will be added later. */
+.game-content { position: absolute; inset: 0; }
+.start-screen { position: absolute; inset: 0; z-index: 20; min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; background: #f2f0e7; color: #343d34; padding: 24px; text-align: center; }
+.start-button { border: 1px solid #626b5e; border-radius: 4px; padding: 14px 40px; background: #fffdf6; color: #343d34; font-size: 16px; cursor: pointer; }
+.start-button:hover:not(:disabled) { background: #e5eadc; }
+.start-button:focus-visible { outline: 3px solid #718668; outline-offset: 4px; }
+.start-button:disabled { cursor: wait; opacity: .7; }
+.start-screen p { max-width: 360px; font-size: 14px; }

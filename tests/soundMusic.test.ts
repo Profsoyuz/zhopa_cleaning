@@ -207,3 +207,45 @@ test('cleaning volume controls its own bus without changing music or other effec
     await server.close();
   }
 });
+
+test('menu prepares intro without playing and reuses it on button press', async () => {
+  const server = await createServer({ configFile: false, appType: 'custom', server: { middlewareMode: true, watch: { ignored: ['**'] } } });
+  const oldWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const oldFetch = globalThis.fetch;
+  const requests: string[] = [];
+  const starts: Array<{ time: number; offset: number }> = [];
+  let resumes = 0;
+  const param = () => ({ value: 0, setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {}, cancelScheduledValues() {}, setTargetAtTime() {} });
+  class FakeContext {
+    currentTime = 0; state = 'suspended'; destination = {}; outputLatency = 0.04;
+    resume() { resumes++; this.state = 'running'; return Promise.resolve(); }
+    createDynamicsCompressor() { return { threshold: param(), knee: param(), ratio: param(), attack: param(), release: param(), connect() {} }; }
+    createGain() { return { gain: param(), connect() {}, disconnect() {} }; }
+    createBufferSource() { return { buffer: null, loop: false, connect() {}, disconnect() {}, start(time: number, offset: number) { starts.push({ time, offset }); }, stop() {} }; }
+    decodeAudioData() { return Promise.resolve({ duration: 109.576 }); }
+  }
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { AudioContext: FakeContext } });
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    requests.push(decodeURIComponent(String(input)));
+    return { ok: true, arrayBuffer: async () => new ArrayBuffer(1) } as Response;
+  }) as typeof fetch;
+  try {
+    const { soundEngine } = await server.ssrLoadModule('/src/game/soundEngine.ts');
+    await Promise.all([soundEngine.prepareWorkshopIntro(), soundEngine.prepareWorkshopIntro()]);
+    const count = requests.length;
+    assert.equal(count, 15, 'two stems and 13 sound effects preloaded once');
+    assert.equal(resumes, 0, 'preparation does not unlock audio before interaction');
+    assert.equal(starts.length, 0);
+    const cue = await soundEngine.startWorkshopIntro();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(resumes, 1);
+    assert.equal(requests.length, count, 'start reuses prepared buffers');
+    assert.equal(starts.length, 2);
+    assert.ok(starts.every(({ offset, time }) => Math.abs(offset - 17.5) < 1e-9 && Math.abs(time - 0.15) < 1e-9));
+    assert.ok(Math.abs(cue.time - 0.39) < 1e-9, 'visual cue follows audio output by 200 ms');
+  } finally {
+    globalThis.fetch = oldFetch;
+    if (oldWindow) Object.defineProperty(globalThis, 'window', oldWindow); else delete (globalThis as { window?: unknown }).window;
+    await server.close();
+  }
+});

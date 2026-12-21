@@ -26,6 +26,8 @@ const SOUND_FILES: Record<SoundKey, string> = {
 const DUST_KEYS: SoundKey[] = ['dust-1', 'dust-2', 'dust-3', 'dust-4'];
 const SLIME_KEYS: SoundKey[] = ['slime-1', 'slime-2', 'slime-3', 'slime-4', 'slime-5'];
 
+export type AudioStartCue = { context: AudioContext; time: number };
+
 export type MusicTrackId = 'ambient' | 'workshop' | 'jazzy' | 'poppy' | 'poppy-midpass' | 'quircky';
 
 export const DEFAULT_MUSIC_TRACK: MusicTrackId = 'workshop';
@@ -81,12 +83,13 @@ class SoundEngine {
   private bgmFadeTimer: number | null = null;
   private gestureUnlocked = false;
   private layeredMusic: LayeredMusic | null = null;
+  private introPreparation: Promise<void> | null = null;
   private greatSoFarLayers: GreatSoFarLayerId[] = [...DEFAULT_GREAT_SO_FAR_LAYERS];
   private celebrationEnabled = true;
   private celebrationActive = false;
   private celebrationTimer: ReturnType<typeof setTimeout> | null = null;
 
-  private ensureContext(): AudioContext | null {
+  private ensureContext(resume = true): AudioContext | null {
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -114,17 +117,17 @@ class SoundEngine {
       this.outputNode = compressor;
       this.masterGain = master;
     }
-    if (this.ctx.state === 'suspended') void this.ctx.resume();
+    if (resume && this.ctx.state === 'suspended') void this.ctx.resume();
     return this.ctx;
   }
 
-  private async loadBuffer(key: SoundKey): Promise<AudioBuffer | null> {
+  private async loadBuffer(key: SoundKey, resume = true): Promise<AudioBuffer | null> {
     const cached = this.buffers.get(key);
     if (cached) return cached;
     const inflight = this.loading.get(key);
     if (inflight) return inflight;
 
-    const ctx = this.ensureContext();
+    const ctx = this.ensureContext(resume);
     if (!ctx) return null;
 
     const job = fetch(publicAsset(SOUND_FILES[key]))
@@ -153,6 +156,49 @@ class SoundEngine {
     (Object.keys(SOUND_FILES) as SoundKey[]).forEach((key) => {
       void this.loadBuffer(key);
     });
+  }
+
+  /** Decode the intro and effects while the menu is visible, without starting playback. */
+  prepareWorkshopIntro(): Promise<void> {
+    if (this.introPreparation) return this.introPreparation;
+    const ctx = this.ensureContext(false);
+    if (!ctx) return Promise.reject(new Error('Audio is not available'));
+    const player = new LayeredMusic(ctx, (id) => greatSoFarUrls[id], 17.5);
+    this.layeredMusic?.stop();
+    this.layeredMusic = player;
+    const task = Promise.all([
+      player.prepare(['piano', 'glass']),
+      ...((Object.keys(SOUND_FILES) as SoundKey[]).map((key) => this.loadBuffer(key, false))),
+    ]).then(() => {
+      if (this.layeredMusic !== player) throw new Error('Music preparation was cancelled');
+      this.preloaded = true;
+    }).catch((error) => {
+      if (this.layeredMusic === player) { player.stop(); this.layeredMusic = null; }
+      if (this.introPreparation === task) this.introPreparation = null;
+      throw error;
+    });
+    this.introPreparation = task;
+    return task;
+  }
+
+  /** Called directly from the start button so the browser can unlock audio. */
+  async startWorkshopIntro() {
+    const ctx = this.ensureContext(false);
+    if (!ctx) throw new Error('Audio is not available');
+    // Resume synchronously within the user's gesture, before awaiting anything.
+    const resume = ctx.state === 'suspended' ? ctx.resume() : Promise.resolve();
+    this.musicTrack = 'workshop';
+    this.greatSoFarLayers = ['piano', 'glass'];
+    await Promise.all([resume, this.prepareWorkshopIntro()]);
+    const player = this.layeredMusic;
+    if (!player || ctx.state !== 'running') throw new Error('Audio could not start');
+    const startTime = ctx.currentTime + 0.15;
+    player.startPrepared(this.greatSoFarLayers, resolveMusicTargetVolume(this.enabled, this.musicEnabled, this.musicTrack, this.musicVolume), startTime);
+    this.gestureUnlocked = true;
+    // outputLatency is not supported everywhere; never move visuals ahead of the audio clock.
+    const outputLatency = Number.isFinite(ctx.outputLatency) ? Math.min(0.2, Math.max(0, ctx.outputLatency)) : 0;
+    // Give the music a short head start before revealing the scene.
+    return { context: ctx, time: startTime + outputLatency + 0.2 } satisfies AudioStartCue;
   }
 
   setEnabled(enabled: boolean) {
@@ -190,6 +236,7 @@ class SoundEngine {
   }
 
   setGreatSoFarLayers(layers: readonly GreatSoFarLayerId[]) {
+    if (layers.length === this.greatSoFarLayers.length && layers.every((id, index) => id === this.greatSoFarLayers[index])) return;
     this.greatSoFarLayers = [...layers];
     this.syncMusic();
   }
@@ -474,7 +521,7 @@ class SoundEngine {
     this.celebrateWithMusic();
     const epoch = ++this.finishEpoch;
     if (modelId === 'camera') void this.loadBuffer('camera-wind');
-    this.playOneShot('finish', 0.72, () => {
+    this.playOneShot('finish', 0.55, () => {
       if (modelId === 'camera' && this.enabled && this.finishEpoch === epoch) {
         this.playOneShot('camera-wind', 0.65);
       }

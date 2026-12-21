@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ModelScene } from '../game/ModelScene';
 import { models, палитры, type Палитра } from '../game/models';
 import type { Грязь } from '../game/dirtShader';
-import { DEFAULT_MUSIC_TRACK, MUSIC_TRACKS, soundEngine, type MusicTrackId } from '../game/soundEngine';
+import { DEFAULT_MUSIC_TRACK, MUSIC_TRACKS, soundEngine, type AudioStartCue, type MusicTrackId } from '../game/soundEngine';
 import { DEFAULT_GREAT_SO_FAR_LAYERS, GREAT_SO_FAR_LAYERS, type GreatSoFarLayerId } from '../game/layeredMusic';
 import { естьОшибкаХранения } from '../game/cleaningStore';
 
@@ -24,6 +24,13 @@ function КурсорКисти({ radius }: { radius: number }) {
 }
 
 export default function App() {
+  const [startCue, setStartCue] = useState<AudioStartCue | null>(null);
+  const started = startCue !== null;
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState(false);
+  const [audioReady, setAudioReady] = useState(false);
+  const [sceneReady, setSceneReady] = useState(false);
+  const [preloadAttempt, setPreloadAttempt] = useState(0);
   const [modelIndex, setModelIndex] = useState(0);
   const [dirtByModel, setDirtByModel] = useState<Record<string, Грязь>>({});
   const [radius, setRadius] = useState(0.38);
@@ -114,14 +121,26 @@ export default function App() {
   useEffect(() => { soundEngine.setCelebrationEnabled(celebrationEnabled); }, [celebrationEnabled]);
 
   useEffect(() => {
-    const unlock = () => soundEngine.unlockAndPreload();
-    window.addEventListener('pointerdown', unlock, { once: true });
-    window.addEventListener('keydown', unlock, { once: true });
-    return () => {
-      window.removeEventListener('pointerdown', unlock);
-      window.removeEventListener('keydown', unlock);
-    };
-  }, []);
+    let cancelled = false;
+    setAudioReady(false);
+    soundEngine.prepareWorkshopIntro().then(() => {
+      if (!cancelled) setAudioReady(true);
+    }).catch(() => {
+      if (!cancelled) setStartError(true);
+    });
+    return () => { cancelled = true; };
+  }, [preloadAttempt]);
+
+  const modelLoadingFinished = models.every((item) => loadStates[item.id] === 'ready' || loadStates[item.id] === 'error');
+  const initialModelFailed = models.some((item) => loadStates[item.id] === 'error');
+  useEffect(() => {
+    setSceneReady(false);
+    if (!modelLoadingFinished || initialModelFailed) return;
+    // Let React commit the loaded objects and the renderer draw them behind the menu.
+    let secondFrame = 0;
+    const firstFrame = requestAnimationFrame(() => { secondFrame = requestAnimationFrame(() => setSceneReady(true)); });
+    return () => { cancelAnimationFrame(firstFrame); cancelAnimationFrame(secondFrame); };
+  }, [modelLoadingFinished, initialModelFailed, retry]);
 
   const changeModel = (index: number) => {
     if (index === modelIndex) return;
@@ -150,7 +169,8 @@ export default function App() {
   const complete = progress >= 100;
 
   return <main className="app-shell" style={{ '--wash': палитры[palette].фон, '--accent': палитры[palette].акцент } as React.CSSProperties}>
-    <ModelScene {...settings} onProgress={onProgress} onModelProgress={onModelProgress} onLoadState={onLoadState} retry={retry} />
+    <div className="game-content" aria-hidden={!started} ref={(element) => { if (element) element.inert = !started; }}>
+    <ModelScene {...settings} onProgress={onProgress} onModelProgress={onModelProgress} onLoadState={onLoadState} retry={retry} startCue={startCue} />
     <div className="game-notices" aria-live="polite">
       {(loadStates[model.id] ?? 'loading') === 'loading' && <p>Загружаем предмет…</p>}
       {loadStates[model.id] === 'error' && <p role="alert">Не удалось загрузить предмет. Проверьте соединение. <button onClick={() => { setLoadStates({}); setRetry((v) => v + 1); }}>Попробовать снова</button></p>}
@@ -242,6 +262,39 @@ export default function App() {
       <input id="test-percent-input" type="number" min={0} max={100} value={testPercentInput} onChange={(e) => setTestPercentInput(e.target.value)} />
       <button type="submit">Применить</button>
     </form>}
+
+    </div>
+    {!started && <div className="start-screen">
+      <button className="start-button" disabled={starting || (!startError && !initialModelFailed && (!audioReady || !sceneReady))} onClick={async () => {
+        if (startError || initialModelFailed) {
+          setStartError(false);
+          setLoadStates({});
+          setRetry((value) => value + 1);
+          setPreloadAttempt((value) => value + 1);
+          return;
+        }
+        setStarting(true);
+        setMusicTrack('workshop');
+        setMusicLayers(['piano', 'glass']);
+        try {
+          const cue = await soundEngine.startWorkshopIntro();
+          // Keep the menu over the scene until the audio-clock reveal moment.
+          await new Promise<void>((resolve) => {
+            const wait = () => {
+              if (cue.context.currentTime >= cue.time) resolve();
+              else requestAnimationFrame(wait);
+            };
+            wait();
+          });
+          setStartCue(cue);
+        } catch {
+          setStartError(true);
+        } finally {
+          setStarting(false);
+        }
+      }}>{startError || initialModelFailed ? 'Попробовать снова' : starting || !audioReady || !sceneReady ? 'Загружаем…' : 'Начать'}</button>
+      {(startError || initialModelFailed) && <p role="alert">Не удалось загрузить игру. Проверьте соединение и попробуйте снова.</p>}
+    </div>}
 
   </main>;
 }

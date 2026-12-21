@@ -12,7 +12,7 @@ import { палитры, models, ПОРОГ_ЗАВЕРШЕНИЯ, type ModelConf
 import { наложитьГрязь, обновитьГрязь, обновитьМатрицуОбъекта, установитьЗавершение, type Грязь } from './dirtShader';
 import { восстановитьМаску, сохранитьМаскуМодели, сброситьМаскиМодели, загрузитьМаски } from './cleaningStore';
 import { оценитьЧистотуМаски, рассчитатьПрогрессОчистки } from './cleaningProgress';
-import { soundEngine } from './soundEngine';
+import { soundEngine, type AudioStartCue } from './soundEngine';
 import { createStrokeCheckpoint } from './strokeCheckpoint';
 import { shouldApplyDab } from './brushDab';
 import {
@@ -41,7 +41,7 @@ type Настройки = {
   hoveredModelId: string | null;
   completedIds: string[];
 };
-type Props = Настройки & { onProgress: (value: number) => void; onModelProgress: (id: string, value: number) => void; onLoadState: (id: string, state: 'loading' | 'ready' | 'error') => void; retry: number };
+type Props = Настройки & { onProgress: (value: number) => void; onModelProgress: (id: string, value: number) => void; onLoadState: (id: string, state: 'loading' | 'ready' | 'error') => void; retry: number; startCue: AudioStartCue | null };
 type Пробник = { point: THREE.Vector3; normal: THREE.Vector3; uv: THREE.Vector2; meshIndex: number; cleanliness: number };
 type Излучатель = { current: ((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь) => void) | null };
 type LoadedEntry = {
@@ -977,16 +977,16 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
   return <>{renderedEntries.map((entry) => <primitive key={entry.id} object={entry.wrapper} />)}</>;
 }
 
-function ВступительныйОблёт({ готово, завершено, модельId, controlsRef }: { готово: boolean; завершено: boolean; модельId: string; controlsRef: React.RefObject<OrbitControlsImpl | null> }) {
+function ВступительныйОблёт({ готово, завершено, модельId, controlsRef, startCue }: { готово: boolean; завершено: boolean; модельId: string; controlsRef: React.RefObject<OrbitControlsImpl | null>; startCue: AudioStartCue | null }) {
   const { camera, invalidate } = useThree();
-  const движение = useRef<{ начато: number; откуда: THREE.Spherical; куда: THREE.Spherical; длительность: number; тип: 'вступление' | 'завершение'; модельId: string } | null>(null);
+  const движение = useRef<{ начато: number; откуда: THREE.Spherical; куда: THREE.Spherical; длительность: number; тип: 'вступление' | 'завершение'; модельId: string; cue?: AudioStartCue } | null>(null);
   const ужеЗапущено = useRef(false);
   const завершённыеМодели = useRef(new Set<string>());
   const текущаяМодель = useRef(модельId);
   const положение = useMemo(() => new THREE.Vector3(), []);
   текущаяМодель.current = модельId;
 
-  const запуститьДвижение = useCallback((distance: number, turn: number, tilt: number, duration: number, type: 'вступление' | 'завершение', owner: string) => {
+  const запуститьДвижение = useCallback((distance: number, turn: number, tilt: number, duration: number, type: 'вступление' | 'завершение', owner: string, cue?: AudioStartCue) => {
     const controls = controlsRef.current;
     if (!controls) return;
     const offset = camera.position.clone().sub(controls.target);
@@ -1003,7 +1003,7 @@ function ВступительныйОблёт({ готово, завершено
       to.phi = THREE.MathUtils.clamp(to.phi + tilt, controls.minPolarAngle, controls.maxPolarAngle);
     }
     controls.enabled = false;
-    движение.current = { начато: performance.now(), откуда: from, куда: to, длительность: duration, тип: type, модельId: owner };
+    движение.current = { начато: performance.now(), откуда: from, куда: to, длительность: duration, тип: type, модельId: owner, cue };
     invalidate();
   }, [camera, controlsRef, invalidate]);
 
@@ -1011,8 +1011,8 @@ function ВступительныйОблёт({ готово, завершено
     if (!готово || ужеЗапущено.current) return;
     ужеЗапущено.current = true;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    запуститьДвижение(1.12, 0.82, -0.2, 1150, 'вступление', модельId);
-  }, [готово, модельId, запуститьДвижение]);
+    запуститьДвижение(1.12, 0.82, -0.2, 2300, 'вступление', модельId, startCue ?? undefined);
+  }, [готово, модельId, запуститьДвижение, startCue]);
 
   useEffect(() => {
     if (!завершено) {
@@ -1039,7 +1039,8 @@ function ВступительныйОблёт({ готово, завершено
       controls.enabled = true;
       return;
     }
-    const t = THREE.MathUtils.clamp((performance.now() - анимация.начато) / анимация.длительность, 0, 1);
+    const elapsed = анимация.cue ? (анимация.cue.context.currentTime - анимация.cue.time) * 1000 : performance.now() - анимация.начато;
+    const t = THREE.MathUtils.clamp(elapsed / анимация.длительность, 0, 1);
     const ease = t * t * (3 - 2 * t);
     const spherical = new THREE.Spherical(
       THREE.MathUtils.lerp(анимация.откуда.radius, анимация.куда.radius, ease),
@@ -1072,7 +1073,7 @@ export function ModelScene(props: Props) {
     <directionalLight position={[-2, -4, -4]} intensity={props.эффекты ? 1.1 : 0.45} color="#f5e6cf" />
     <directionalLight position={[4, -1, -3]} intensity={props.эффекты ? 0.85 : 0.35} color="#e8efe2" />
     <OrbitControls ref={controls} makeDefault enablePan={false} minDistance={2.6} maxDistance={8} minPolarAngle={0.1} maxPolarAngle={Math.PI - 0.1} rotateSpeed={0.7} zoomSpeed={0.65} mouseButtons={{ LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }} />
-    <ВступительныйОблёт готово={firstReady} завершено={props.завершено} модельId={props.модель.id} controlsRef={controls} />
+    <ВступительныйОблёт готово={firstReady && !!props.startCue} завершено={props.завершено} модельId={props.модель.id} controlsRef={controls} startCue={props.startCue} />
     <Suspense fallback={null}>
       <СценаМоделей key={props.retry} настройки={props} onProgress={props.onProgress} emitter={emitter} onFirstReady={onFirstReady} />
       <ЧастицыГрязи emitter={emitter} />
