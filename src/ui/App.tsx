@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ModelScene } from '../game/ModelScene';
-import { models, палитры, ПОРОГ_ЗАВЕРШЕНИЯ, type Палитра } from '../game/models';
+import { models, палитры, type Палитра } from '../game/models';
 import type { Грязь } from '../game/dirtShader';
 import { soundEngine } from '../game/soundEngine';
-import { нормализоватьПрогресс } from '../game/cleaningProgress';
+import { естьОшибкаХранения } from '../game/cleaningStore';
 
 function КурсорКисти({ radius }: { radius: number }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -24,7 +24,7 @@ function КурсорКисти({ radius }: { radius: number }) {
 
 export default function App() {
   const [modelIndex, setModelIndex] = useState(0);
-  const [dirt, setDirt] = useState<Грязь>('слизь');
+  const [dirtByModel, setDirtByModel] = useState<Record<string, Грязь>>({});
   const [radius, setRadius] = useState(0.38);
   const [palette, setPalette] = useState<Палитра>('сумерки');
   const [styled, setStyled] = useState(true);
@@ -34,6 +34,9 @@ export default function App() {
   const [reset, setReset] = useState(0);
   const [progress, setProgress] = useState(0);
   const [progressMap, setProgressMap] = useState<Record<string, number>>({});
+  const [loadStates, setLoadStates] = useState<Record<string, 'loading' | 'ready' | 'error'>>({});
+  const [retry, setRetry] = useState(0);
+  const [storageError, setStorageError] = useState(естьОшибкаХранения);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [testPercentInput, setTestPercentInput] = useState('80');
   const [testTarget, setTestTarget] = useState<{ value: number; seq: number } | null>(null);
@@ -41,30 +44,46 @@ export default function App() {
   const progressByModel = useRef<Record<string, number>>({});
   const slotRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const model = models[modelIndex];
+  const dirt = dirtByModel[model.id] ?? model.defaultDirt ?? 'слизь';
+  const setDirt = (value: Грязь) => setDirtByModel((prev) => ({ ...prev, [model.id]: value }));
   const onProgress = useCallback((value: number) => {
-    const cleaned = нормализоватьПрогресс(value, ПОРОГ_ЗАВЕРШЕНИЯ);
+    const cleaned = Math.max(0, Math.min(100, Math.round(value)));
     progressByModel.current[model.id] = cleaned;
     setProgress(cleaned);
     setProgressMap((prev) => (prev[model.id] === cleaned ? prev : { ...prev, [model.id]: cleaned }));
   }, [model.id]);
+  const onModelProgress = useCallback((id: string, value: number) => {
+    progressByModel.current[id] = value;
+    setProgressMap((prev) => prev[id] === value ? prev : { ...prev, [id]: value });
+  }, []);
+  const onLoadState = useCallback((id: string, state: 'loading' | 'ready' | 'error') => {
+    setLoadStates((prev) => prev[id] === state ? prev : { ...prev, [id]: state });
+  }, []);
+  useEffect(() => {
+    const failed = () => setStorageError(true);
+    window.addEventListener('cleaning-storage-error', failed);
+    if (естьОшибкаХранения()) failed();
+    return () => window.removeEventListener('cleaning-storage-error', failed);
+  }, []);
   const completedIds = useMemo(
-    () => models.filter((item) => (progressMap[item.id] ?? 0) >= ПОРОГ_ЗАВЕРШЕНИЯ).map((item) => item.id),
+    () => models.filter((item) => (progressMap[item.id] ?? 0) >= 100).map((item) => item.id),
     [progressMap],
   );
   const settings = useMemo(() => ({
     модель: model,
     грязь: dirt,
+    грязьПоМоделям: dirtByModel,
     радиус: radius,
     палитра: palette,
     стилизация: styled,
     эффекты: effects,
     сброс: reset,
-    завершено: progress >= ПОРОГ_ЗАВЕРШЕНИЯ,
+    завершено: progress >= 100,
     тестПрогресса: testTarget,
     slotRefs,
     hoveredModelId: hoveredId,
     completedIds,
-  }), [model, dirt, radius, palette, styled, effects, reset, progress, testTarget, hoveredId, completedIds]);
+  }), [model, dirt, dirtByModel, radius, palette, styled, effects, reset, progress, testTarget, hoveredId, completedIds]);
 
   useEffect(() => {
     soundEngine.setEnabled(soundEnabled);
@@ -94,10 +113,15 @@ export default function App() {
     setTestPercentInput(String(clamped));
     setTestTarget((prev) => ({ value: clamped, seq: (prev?.seq ?? 0) + 1 }));
   };
-  const complete = progress >= ПОРОГ_ЗАВЕРШЕНИЯ;
+  const complete = progress >= 100;
 
   return <main className="app-shell" style={{ '--wash': палитры[palette].фон, '--accent': палитры[palette].акцент } as React.CSSProperties}>
-    <ModelScene {...settings} onProgress={onProgress} />
+    <ModelScene {...settings} onProgress={onProgress} onModelProgress={onModelProgress} onLoadState={onLoadState} retry={retry} />
+    <div className="game-notices" aria-live="polite">
+      {(loadStates[model.id] ?? 'loading') === 'loading' && <p>Загружаем предмет…</p>}
+      {loadStates[model.id] === 'error' && <p role="alert">Не удалось загрузить предмет. Проверьте соединение. <button onClick={() => { setLoadStates({}); setRetry((v) => v + 1); }}>Попробовать снова</button></p>}
+      {storageError && <p role="alert">Не удалось сохранить прогресс в браузере. До закрытия страницы он останется в памяти.</p>}
+    </div>
     <КурсорКисти radius={radius} />
     <header className="topbar">
       <div className="chapter-tag"><span className="tiny-leaf">✳</span> ПОЛЕВЫЕ НАХОДКИ <i>·</i> 01</div>
@@ -111,7 +135,7 @@ export default function App() {
     <nav className="model-shelf" aria-label="Выбор предмета">
       {models.map((item, i) => {
         const isActive = i === modelIndex;
-        const isDone = (progressMap[item.id] ?? 0) >= ПОРОГ_ЗАВЕРШЕНИЯ;
+        const isDone = (progressMap[item.id] ?? 0) >= 100;
         return (
           <button
             key={item.id}
@@ -153,7 +177,7 @@ export default function App() {
     <section className={`care-card ${complete ? 'finished' : ''}`} aria-label="Прогресс очистки" aria-live="polite">
       <div className="progress-track" role="progressbar" aria-label="Очистка предмета" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress)}><div className="progress-fill" style={{ width: `${Math.min(100, progress)}%` }} /></div>
       <strong className="progress-percent">{Math.round(progress)}<small>%</small></strong>
-      <button onClick={resetDirt} className="reset-button"><span>↺</span> Начать заново</button>
+      <button onClick={resetDirt} disabled={loadStates[model.id] !== 'ready'} className="reset-button"><span>↺</span> Начать заново</button>
     </section>
 
     {debugMode && <form className="test-progress-pill" onSubmit={applyTestPercent}>

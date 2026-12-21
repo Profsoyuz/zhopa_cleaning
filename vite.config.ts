@@ -4,6 +4,7 @@ import react from '@vitejs/plugin-react';
 export default defineConfig(({ mode }) => ({
   base: mode === 'production' ? '/zhopa_cleaning/' : '/',
   plugins: [react()],
+  server: { allowedHosts: ['.e2b.app'] },
   build: {
     rollupOptions: {
       output: {
