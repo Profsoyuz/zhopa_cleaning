@@ -54,6 +54,7 @@ type LoadedEntry = {
   modelScale: number;
   completionThreshold: number;
   finishAtDisplayPercent: number;
+  displayRawProgress: boolean;
   flyFrom: ТрансформацияСлота | null;
   flyFromQuat: THREE.Quaternion;
   flyStart: number;
@@ -383,6 +384,7 @@ function подготовитьКорневойОбъект(config: ModelConfig,
     modelScale: config.scale,
     completionThreshold: config.completionThreshold ?? ПОРОГ_ЗАВЕРШЕНИЯ,
     finishAtDisplayPercent: config.finishAtDisplayPercent ?? 100,
+    displayRawProgress: config.displayRawProgress ?? false,
     flyFrom: null,
     flyFromQuat: new THREE.Quaternion(),
     flyStart: 0,
@@ -535,15 +537,15 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       const isActive = entry.id === cur.модель.id;
       entry.wasActive = isActive;
       cur.onLoadState(entry.id, 'ready');
-      cur.onModelProgress(entry.id, рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent));
+      cur.onModelProgress(entry.id, рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent, entry.displayRawProgress));
       обновитьГрязь(entry.materials, cur.грязьПоМоделям[entry.id] ?? models.find((model) => model.id === entry.id)?.defaultDirt ?? 'слизь', cur.стилизация);
-      const isDone = cur.completedIds.includes(entry.id) || рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent) >= 100;
+      const isDone = cur.completedIds.includes(entry.id) || рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent, entry.displayRawProgress) >= 100;
       if (isDone) completedModels.current.add(entry.id);
       установитьЗавершение(entry.materials, isDone);
 
       if (isActive) {
         применитьПозу(entry.wrapper, { x: 0, y: 0, z: 0 }, 1, identityQuat);
-        const initialProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent);
+        const initialProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent, entry.displayRawProgress);
         cur.onProgress(initialProgress);
         onFirstReady(true);
       } else {
@@ -626,7 +628,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
         startedFly = true;
       }
       if (shouldBeActive) {
-        const currentProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent);
+        const currentProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent, entry.displayRawProgress);
         if (currentProgress >= 100) completedModels.current.add(entry.id);
         latest.current.onProgress(currentProgress);
       }
@@ -704,7 +706,10 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
     entry.cleanedCount = 0;
 
     const total = entry.probes.length;
-    const targetCount = (Math.max(0, Math.min(entry.finishAtDisplayPercent, target.value)) / 100) * (entry.completionThreshold / 100) * total;
+    const targetPercent = Math.max(0, Math.min(100, target.value));
+    const targetCount = entry.displayRawProgress
+      ? (Math.min(entry.completionThreshold, targetPercent) / 100) * total
+      : (Math.min(entry.finishAtDisplayPercent, targetPercent) / 100) * (entry.completionThreshold / 100) * total;
     if (target.value < 100) completedModels.current.delete(настройки.модель.id);
     const ordered = entry.probes
       .map((probe, idx) => ({ idx, key: probe.point.x + probe.point.y * 0.35 + probe.point.z * 0.25 }))
@@ -748,7 +753,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       (mesh.userData.cleanMask as THREE.Texture).needsUpdate = true;
       сохранитьМаскуМодели(настройки.модель.id, настройки.модель.saveVersion, mesh);
     });
-    const actualProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, total, entry.completionThreshold, entry.finishAtDisplayPercent);
+    const actualProgress = рассчитатьПрогрессОчистки(entry.cleanedCount, total, entry.completionThreshold, entry.finishAtDisplayPercent, entry.displayRawProgress);
     установитьЗавершение(entry.materials, actualProgress >= 100);
     обновитьГрязь(entry.materials, настройки.грязь, настройки.стилизация);
     latest.current.onProgress(actualProgress);
@@ -851,7 +856,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
         entry.cleanedCount += next - probe.cleanliness;
         probe.cleanliness = next;
       }
-      const progress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent);
+      const progress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent, entry.displayRawProgress);
       if (forceReport || progress >= 98 || performance.now() - lastProgressUpdate > 120) {
         lastProgressUpdate = performance.now();
         latest.current.onModelProgress(entry.id, progress);

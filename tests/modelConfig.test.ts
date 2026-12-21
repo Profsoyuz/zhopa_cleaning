@@ -10,13 +10,16 @@ test('cattroller has its own completion threshold and model saves are versioned'
   });
   try {
     const { models, ПОРОГ_ЗАВЕРШЕНИЯ } = await server.ssrLoadModule('/src/game/models.ts');
+    const camera = models.find((model: { id: string }) => model.id === 'camera');
+    assert.equal(camera?.completionThreshold, 85);
+    assert.equal(camera?.displayRawProgress, true);
     const cattroller = models.find((model: { id: string }) => model.id === 'cattroller');
     assert.equal(cattroller?.completionThreshold, 66);
-    assert.equal(cattroller?.finishAtDisplayPercent, 66);
+    assert.equal(cattroller?.finishAtDisplayPercent, 64);
     assert.equal(cattroller?.defaultDirt, 'пыль');
     assert.equal(ПОРОГ_ЗАВЕРШЕНИЯ, 75);
     assert.ok(models.every((model: { saveVersion: number }) => Number.isInteger(model.saveVersion) && model.saveVersion > 0));
-    assert.ok(models.filter((model: { id: string }) => model.id !== 'cattroller').every((model: { completionThreshold?: number }) => model.completionThreshold === undefined));
+    assert.ok(models.filter((model: { id: string }) => model.id !== 'cattroller' && model.id !== 'camera').every((model: { completionThreshold?: number }) => model.completionThreshold === undefined));
   } finally {
     await server.close();
   }
