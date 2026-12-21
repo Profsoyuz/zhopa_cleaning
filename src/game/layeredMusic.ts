@@ -33,6 +33,7 @@ export class LayeredMusic {
   private readonly master: GainNode;
   private readonly nodes = new Map<GreatSoFarLayerId, LayerNode>();
   private readonly pending = new Map<GreatSoFarLayerId, Promise<void>>();
+  private readonly buffers = new Map<GreatSoFarLayerId, AudioBuffer>();
   private selected = new Set<GreatSoFarLayerId>();
   private anchor: number | null = null;
   private running = false;
@@ -41,9 +42,12 @@ export class LayeredMusic {
   private readonly ctx: AudioContext;
   private readonly assetUrl: (id: GreatSoFarLayerId) => string;
 
-  constructor(ctx: AudioContext, assetUrl: (id: GreatSoFarLayerId) => string) {
+  private readonly initialOffset: number;
+
+  constructor(ctx: AudioContext, assetUrl: (id: GreatSoFarLayerId) => string, initialOffset = 0) {
     this.ctx = ctx;
     this.assetUrl = assetUrl;
+    this.initialOffset = Math.max(0, initialOffset);
     this.master = ctx.createGain();
     this.master.gain.value = 0;
     this.master.connect(ctx.destination);
@@ -79,27 +83,53 @@ export class LayeredMusic {
     }
   }
 
+  /** Load a set of stems before playback so the first musical moment is not delayed by one stem. */
+  async prepare(ids: readonly GreatSoFarLayerId[]) {
+    await Promise.all(ids.map(async (id) => {
+      if (this.buffers.has(id)) return;
+      const response = await fetch(this.assetUrl(id));
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const buffer = await this.ctx.decodeAudioData(await response.arrayBuffer());
+      this.buffers.set(id, buffer);
+    }));
+  }
+
+  /** Schedule already decoded intro layers together against the audio clock. */
+  startPrepared(ids: readonly GreatSoFarLayerId[], volume: number, start: number) {
+    if (this.running || ids.some((id) => !this.buffers.has(id))) throw new Error('Intro layers are not ready');
+    this.running = true;
+    this.selected = new Set(ids);
+    this.anchor = start - this.initialOffset;
+    this.master.gain.cancelScheduledValues(this.ctx.currentTime);
+    this.master.gain.setValueAtTime(Math.max(0, Math.min(1, volume)), this.ctx.currentTime);
+    for (const id of ids) {
+      const layer = GREAT_SO_FAR_LAYERS.find((item) => item.id === id)!;
+      this.startLayer(layer, this.buffers.get(id)!, start, 0.025);
+    }
+  }
+
+  private startLayer(layer: typeof GREAT_SO_FAR_LAYERS[number], buffer: AudioBuffer, start: number, fade: number) {
+    const source = this.ctx.createBufferSource();
+    const gain = this.ctx.createGain();
+    source.buffer = buffer;
+    source.loop = true;
+    gain.gain.value = 0;
+    source.connect(gain); gain.connect(this.master);
+    if (this.anchor === null) this.anchor = start - this.initialOffset;
+    source.start(start, layerOffset(start, this.anchor, buffer.duration));
+    gain.gain.setTargetAtTime(layer.gain, start, fade);
+    this.nodes.set(layer.id, { source, gain, stopTimer: null });
+  }
+
   private loadLayer(layer: typeof GREAT_SO_FAR_LAYERS[number]) {
     const generation = this.generation;
-    const task = fetch(this.assetUrl(layer.id))
-      .then((response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.arrayBuffer();
-      })
-      .then((buffer) => this.ctx.decodeAudioData(buffer))
+    const task = (async () => {
+      await this.prepare([layer.id]);
+      return this.buffers.get(layer.id)!;
+    })()
       .then((buffer) => {
         if (!this.running || generation !== this.generation || !this.selected.has(layer.id)) return;
-        const source = this.ctx.createBufferSource();
-        const gain = this.ctx.createGain();
-        source.buffer = buffer;
-        source.loop = true;
-        gain.gain.value = 0;
-        source.connect(gain); gain.connect(this.master);
-        const start = this.ctx.currentTime + 0.05;
-        if (this.anchor === null) this.anchor = start;
-        source.start(start, layerOffset(start, this.anchor, buffer.duration));
-        gain.gain.setTargetAtTime(layer.gain, start, 0.25);
-        this.nodes.set(layer.id, { source, gain, stopTimer: null });
+        this.startLayer(layer, buffer, this.ctx.currentTime + 0.05, 0.25);
       })
       .catch((error) => { console.warn(`Could not load music layer ${layer.id}`, error); })
       .finally(() => {

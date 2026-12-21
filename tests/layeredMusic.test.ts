@@ -65,3 +65,32 @@ test('completion adds the glass layer without changing the chosen mix', () => {
   assert.deepEqual(resolveGreatSoFarLayers(['piano', 'glass'], true), ['piano', 'glass']);
   assert.deepEqual(chosen, ['piano']);
 });
+
+test('preloaded intro layers start at the requested position on one timeline', async () => {
+  const oldFetch = globalThis.fetch;
+  const starts: Array<{ time: number; offset: number }> = [];
+  let fetches = 0;
+  const ctx = {
+    currentTime: 5, destination: {},
+    createGain: () => ({ gain: { value: 0, cancelScheduledValues() {}, setTargetAtTime() {} }, connect() {}, disconnect() {} }),
+    createBufferSource: () => ({ buffer: null, loop: false, connect() {}, disconnect() {}, stop() {}, start(time: number, offset: number) { starts.push({ time, offset }); } }),
+    decodeAudioData: async () => ({ duration: 109.576 }),
+  };
+  globalThis.fetch = (async () => { fetches++; return { ok: true, arrayBuffer: async () => new ArrayBuffer(1) }; }) as typeof fetch;
+  const player = new LayeredMusic(ctx as unknown as AudioContext, (id) => id, 17.5);
+  try {
+    await player.prepare(['piano', 'glass']);
+    assert.equal(starts.length, 0, 'preloading does not play audio');
+    player.update(['piano', 'glass'], 0.5);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(fetches, 2, 'prepared layers are not fetched twice');
+    assert.equal(starts.length, 2);
+    for (const start of starts) {
+      assert.ok(Math.abs(start.offset - 17.5) < 1e-9);
+      assert.ok(Math.abs(start.time - 5.05) < 1e-9);
+    }
+  } finally {
+    player.stop();
+    globalThis.fetch = oldFetch;
+  }
+});
