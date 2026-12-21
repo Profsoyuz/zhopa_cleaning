@@ -1011,7 +1011,7 @@ function ВступительныйОблёт({ готово, завершено
     if (!готово || ужеЗапущено.current) return;
     ужеЗапущено.current = true;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    запуститьДвижение(1.12, 0.82, -0.2, 2300, 'вступление', модельId, startCue ?? undefined);
+    запуститьДвижение(2.32, 0.82, -0.2, 2300, 'вступление', модельId, startCue ?? undefined);
   }, [готово, модельId, запуститьДвижение, startCue]);
 
   useEffect(() => {
@@ -1063,7 +1063,8 @@ export function ModelScene(props: Props) {
   const controls = useRef<OrbitControlsImpl | null>(null);
   const onFirstReady = useCallback((ready: boolean) => setFirstReady(ready), []);
   const bg = палитры[props.палитра].фон;
-  return <Canvas className="game-canvas" frameloop="demand" camera={{ position: [0, 0, 4.6], fov: 38, near: 0.1, far: 30 }} dpr={[1, 1.1]} gl={{ antialias: true, alpha: false }} onCreated={({ gl }) => { gl.outputColorSpace = THREE.SRGBColorSpace; gl.toneMapping = THREE.NoToneMapping; }}>
+  const initialDistance = useMemo(() => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 4.6 : 3.4, []);
+  return <Canvas className="game-canvas" frameloop="demand" camera={{ position: [0, 0, initialDistance], fov: 38, near: 0.1, far: 30 }} dpr={[1, 1.1]} gl={{ antialias: true, alpha: false }} onCreated={({ gl }) => { gl.outputColorSpace = THREE.SRGBColorSpace; gl.toneMapping = THREE.NoToneMapping; }}>
     <color attach="background" args={[bg]} />
     <ambientLight intensity={props.эффекты ? 1.15 : 0.72} color="#fff5e6" />
     <hemisphereLight color="#fff6e8" groundColor="#ded6c4" intensity={props.эффекты ? 1.15 : 0.6} />
