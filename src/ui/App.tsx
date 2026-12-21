@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ModelScene } from '../game/ModelScene';
 import { models, палитры, type Палитра } from '../game/models';
 import type { Грязь } from '../game/dirtShader';
-import { MUSIC_TRACKS, soundEngine, type MusicTrackId } from '../game/soundEngine';
+import { DEFAULT_MUSIC_TRACK, MUSIC_TRACKS, soundEngine, type MusicTrackId } from '../game/soundEngine';
+import { DEFAULT_GREAT_SO_FAR_LAYERS, GREAT_SO_FAR_LAYERS, type GreatSoFarLayerId } from '../game/layeredMusic';
 import { естьОшибкаХранения } from '../game/cleaningStore';
 
 function КурсорКисти({ radius }: { radius: number }) {
@@ -31,7 +32,11 @@ export default function App() {
   const [effects, setEffects] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [musicEnabled, setMusicEnabled] = useState(true);
-  const [musicTrack, setMusicTrack] = useState<MusicTrackId>('ambient');
+  const [musicTrack, setMusicTrack] = useState<MusicTrackId>(DEFAULT_MUSIC_TRACK);
+  const [musicVolume, setMusicVolume] = useState(100);
+  const [scrubVolume, setScrubVolume] = useState(50);
+  const [musicLayers, setMusicLayers] = useState<GreatSoFarLayerId[]>(() => [...DEFAULT_GREAT_SO_FAR_LAYERS]);
+  const [celebrationEnabled, setCelebrationEnabled] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reset, setReset] = useState(0);
   const [progress, setProgress] = useState(0);
@@ -98,6 +103,15 @@ export default function App() {
   useEffect(() => {
     soundEngine.setMusicTrack(musicTrack);
   }, [musicTrack]);
+
+  useEffect(() => { soundEngine.setScrubVolume(scrubVolume / 100); }, [scrubVolume]);
+
+  useEffect(() => {
+    soundEngine.setMusicVolume(musicVolume / 100);
+  }, [musicVolume]);
+
+  useEffect(() => { soundEngine.setGreatSoFarLayers(musicLayers); }, [musicLayers]);
+  useEffect(() => { soundEngine.setCelebrationEnabled(celebrationEnabled); }, [celebrationEnabled]);
 
   useEffect(() => {
     const unlock = () => soundEngine.unlockAndPreload();
@@ -190,9 +204,27 @@ export default function App() {
         <label className="switch-row"><span>Мягкий свет</span><input type="checkbox" checked={effects} onChange={(e) => { soundEngine.playUiClick(); setEffects(e.target.checked); }} /><i /></label>
         <label className="switch-row"><span>Звук</span><input type="checkbox" checked={soundEnabled} onChange={(e) => { const next = e.target.checked; setSoundEnabled(next); if (next) { soundEngine.setEnabled(true); soundEngine.playUiClick(); } }} /><i /></label>
         <label className="switch-row"><span>Музыка</span><input type="checkbox" checked={musicEnabled} disabled={!soundEnabled} onChange={(e) => { const next = e.target.checked; setMusicEnabled(next); if (soundEnabled) soundEngine.playUiClick(); }} /><i /></label>
+        {soundEnabled && <>
+          <label className="control-label slider-label" htmlFor="scrub-volume">Громкость чистки <span>{scrubVolume}%</span></label>
+          <input id="scrub-volume" className="brush-slider" type="range" min="0" max="100" step="1" value={scrubVolume} onChange={(e) => setScrubVolume(Number(e.target.value))} />
+        </>}
         {soundEnabled && musicEnabled && <>
+          <label className="control-label slider-label" htmlFor="music-volume">Громкость музыки <span>{musicVolume}%</span></label>
+          <input id="music-volume" className="brush-slider" type="range" min="0" max="100" step="1" value={musicVolume} onChange={(e) => setMusicVolume(Number(e.target.value))} />
           <label className="control-label">Мелодия</label>
           <div className="segmented segmented-three">{MUSIC_TRACKS.map((track) => <button key={track.id} className={musicTrack === track.id ? 'chosen' : ''} onClick={() => { soundEngine.playUiClick(); setMusicTrack(track.id); }}>{track.label}</button>)}</div>
+          {musicTrack === 'workshop' && <fieldset className="music-layers">
+            <legend>Слои «Great So Far»</legend>
+            {GREAT_SO_FAR_LAYERS.map((layer) => <label key={layer.id} className="layer-choice">
+              <input type="checkbox" checked={musicLayers.includes(layer.id)} onChange={(e) => {
+                const checked = e.target.checked;
+                setMusicLayers((prev) => checked ? [...prev, layer.id] : prev.filter((id) => id !== layer.id));
+              }} /> <span>{layer.label}</span>
+            </label>)}
+            <label className="layer-choice layer-celebration"><input type="checkbox" checked={celebrationEnabled} onChange={(e) => setCelebrationEnabled(e.target.checked)} /> <span>Ксилофон при завершении</span></label>
+            <small>Слои загружаются при включении. Первое включение может занять несколько секунд.</small>
+          </fieldset>}
+          <p className="music-credit">Треки MVNA: <a href="https://tim-reichert.com" target="_blank" rel="noopener noreferrer">Tim Reichert</a> · <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener noreferrer">CC BY-NC 4.0</a></p>
         </>}
       </div>}
     </aside>
