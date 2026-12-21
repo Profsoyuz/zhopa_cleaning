@@ -18,6 +18,7 @@ test('cattroller has its own completion threshold and model saves are versioned'
     assert.equal(cattroller?.finishAtDisplayPercent, 64);
     assert.equal(cattroller?.defaultDirt, 'пыль');
     assert.equal(ПОРОГ_ЗАВЕРШЕНИЯ, 75);
+    assert.deepEqual(models.map((model: { id: string }) => model.id), ['camera', 'cattroller']);
     assert.ok(models.every((model: { saveVersion: number }) => Number.isInteger(model.saveVersion) && model.saveVersion > 0));
     assert.ok(models.filter((model: { id: string }) => model.id !== 'cattroller' && model.id !== 'camera').every((model: { completionThreshold?: number }) => model.completionThreshold === undefined));
   } finally {
