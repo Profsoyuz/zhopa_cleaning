@@ -1,21 +1,83 @@
 import * as THREE from 'three';
 
-/** Временное хранилище масок очистки между переключениями предметов. */
-type СохранённаяМаска = { width: number; height: number; pixels: Uint8Array };
-
+/** Masks remain available in memory if browser storage is unavailable. */
+type СохранённаяМаска = { id: string; meshIndex: number; width: number; height: number; pixels: Uint8Array };
 const маскиПоМоделям = new Map<string, Map<number, СохранённаяМаска>>();
+let dbPromise: Promise<IDBDatabase> | undefined;
+let initialLoad: Promise<void> | undefined;
+let pending: Promise<void> = Promise.resolve();
+let storageFailed = false;
+
+function reportFailure() {
+  storageFailed = true;
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('cleaning-storage-error'));
+}
+export function естьОшибкаХранения() { return storageFailed; }
+
+function database(): Promise<IDBDatabase> {
+  if (!dbPromise) dbPromise = new Promise((resolve, reject) => {
+    const request = indexedDB.open('quiet-workshop-cleaning', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('masks', { keyPath: ['id', 'meshIndex'] });
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error('Storage blocked'));
+  });
+  return dbPromise;
+}
+
+/** Load once before preparing any model; wait for pending writes on scene reload. */
+export async function загрузитьМаски() {
+  if (!initialLoad) initialLoad = (async () => {
+    try {
+      const db = await database();
+      const records = await new Promise<СохранённаяМаска[]>((resolve, reject) => {
+        const request = db.transaction('masks', 'readonly').objectStore('masks').getAll();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      for (const record of records) {
+        if (!record || typeof record.id !== 'string' || !Number.isInteger(record.meshIndex) ||
+            !Number.isInteger(record.width) || !Number.isInteger(record.height) ||
+            !(record.pixels instanceof Uint8Array) || record.pixels.length !== record.width * record.height) continue;
+        let masks = маскиПоМоделям.get(record.id);
+        if (!masks) { masks = new Map(); маскиПоМоделям.set(record.id, masks); }
+        masks.set(record.meshIndex, record);
+      }
+    } catch { reportFailure(); }
+  })();
+  await initialLoad;
+  await pending;
+}
+
+function enqueue(operation: (store: IDBObjectStore) => void) {
+  pending = pending.then(async () => {
+    try {
+      const db = await database();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction('masks', 'readwrite');
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+        operation(tx.objectStore('masks'));
+      });
+    } catch { reportFailure(); }
+  });
+}
 
 export function сохранитьМаскуМодели(id: string, object: THREE.Object3D) {
   if (!(object instanceof THREE.Mesh)) return;
   const canvas = object.userData.cleanCanvas as HTMLCanvasElement | undefined;
   const meshIndex = object.userData.cleanMeshIndex as number | undefined;
-  if (!canvas || meshIndex === undefined) return;
-  const rgba = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+  const context = canvas?.getContext('2d');
+  if (!canvas || meshIndex === undefined || !context) return;
+  const rgba = context.getImageData(0, 0, canvas.width, canvas.height).data;
   const pixels = new Uint8Array(canvas.width * canvas.height);
   for (let i = 0; i < pixels.length; i++) pixels[i] = rgba[i * 4];
-  let маски = маскиПоМоделям.get(id);
-  if (!маски) { маски = new Map(); маскиПоМоделям.set(id, маски); }
-  маски.set(meshIndex, { width: canvas.width, height: canvas.height, pixels });
+  const saved = { id, meshIndex, width: canvas.width, height: canvas.height, pixels };
+  let masks = маскиПоМоделям.get(id);
+  if (!masks) { masks = new Map(); маскиПоМоделям.set(id, masks); }
+  masks.set(meshIndex, saved);
+  enqueue((store) => { store.put(saved); });
 }
 
 export function восстановитьМаску(id: string, meshIndex: number, canvas: HTMLCanvasElement) {
@@ -35,5 +97,7 @@ export function восстановитьМаску(id: string, meshIndex: number
 }
 
 export function сброситьМаскиМодели(id: string) {
+  const masks = маскиПоМоделям.get(id);
   маскиПоМоделям.delete(id);
+  if (masks) for (const index of masks.keys()) enqueue((store) => { store.delete([id, index]); });
 }

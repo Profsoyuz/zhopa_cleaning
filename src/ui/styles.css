@@ -89,3 +89,7 @@ button { color: inherit; }
   .gesture-hint { left: 16px; bottom: 18px; }
 }
 @media (max-width: 720px) { .gesture-hint { display: none; } }
+
+.game-notices { position: absolute; z-index: 6; top: 70px; left: 50%; transform: translateX(-50%); width: min(90%, 460px); text-align: center; pointer-events: none; }
+.game-notices p { padding: 10px 14px; border-radius: 12px; background: #f8f6edf2; box-shadow: 0 4px 18px #4d594526; font-size: 13px; pointer-events: auto; }
+.game-notices button { cursor: pointer; }

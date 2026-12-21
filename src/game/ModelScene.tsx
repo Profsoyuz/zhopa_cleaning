@@ -10,7 +10,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { палитры, models, ПОРОГ_ЗАВЕРШЕНИЯ, type ModelConfig, type Палитра } from './models';
 import { наложитьГрязь, обновитьГрязь, обновитьМатрицуОбъекта, установитьЗавершение, type Грязь } from './dirtShader';
-import { восстановитьМаску, сохранитьМаскуМодели, сброситьМаскиМодели } from './cleaningStore';
+import { восстановитьМаску, сохранитьМаскуМодели, сброситьМаскиМодели, загрузитьМаски } from './cleaningStore';
 import { рассчитатьПрогрессОчистки } from './cleaningProgress';
 import { soundEngine } from './soundEngine';
 import {
@@ -27,6 +27,7 @@ import {
 type Настройки = {
   модель: ModelConfig;
   грязь: Грязь;
+  грязьПоМоделям: Record<string, Грязь>;
   радиус: number;
   палитра: Палитра;
   стилизация: boolean;
@@ -38,7 +39,7 @@ type Настройки = {
   hoveredModelId: string | null;
   completedIds: string[];
 };
-type Props = Настройки & { onProgress: (value: number) => void };
+type Props = Настройки & { onProgress: (value: number) => void; onModelProgress: (id: string, value: number) => void; onLoadState: (id: string, state: 'loading' | 'ready' | 'error') => void; retry: number };
 type Пробник = { point: THREE.Vector3; normal: THREE.Vector3; uv: THREE.Vector2; meshIndex: number; cleaned: boolean };
 type Излучатель = { current: ((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь) => void) | null };
 type LoadedEntry = {
@@ -385,11 +386,12 @@ function подготовитьКорневойОбъект(config: ModelConfig,
 }
 
 function загрузитьМодельАсинхронно(config: ModelConfig, signal: { cancelled: boolean }): Promise<LoadedEntry | null> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const путь = config.url.slice(0, config.url.lastIndexOf('/') + 1);
     const finish = (root: THREE.Object3D) => {
       if (signal.cancelled) { очиститьОбъект(root); resolve(null); return; }
-      resolve(подготовитьКорневойОбъект(config, root));
+      try { resolve(подготовитьКорневойОбъект(config, root)); }
+      catch (error) { очиститьОбъект(root); reject(error); }
     };
     const withCleanTexture = (root: THREE.Object3D) => {
       if (signal.cancelled) { очиститьОбъект(root); resolve(null); return; }
@@ -521,11 +523,14 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
     const loaded = entriesRef.current;
 
     const register = (entry: LoadedEntry | null) => {
-      if (!entry || signal.cancelled) return;
+      if (signal.cancelled) return;
+      if (!entry) return;
       const cur = latest.current;
       const isActive = entry.id === cur.модель.id;
       entry.wasActive = isActive;
-      обновитьГрязь(entry.materials, cur.грязь, cur.стилизация);
+      cur.onLoadState(entry.id, 'ready');
+      cur.onModelProgress(entry.id, рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, ПОРОГ_ЗАВЕРШЕНИЯ));
+      обновитьГрязь(entry.materials, cur.грязьПоМоделям[entry.id] ?? models.find((model) => model.id === entry.id)?.defaultDirt ?? 'слизь', cur.стилизация);
       const isDone = cur.completedIds.includes(entry.id) || рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, ПОРОГ_ЗАВЕРШЕНИЯ) >= ПОРОГ_ЗАВЕРШЕНИЯ;
       if (isDone) completedModels.current.add(entry.id);
       установитьЗавершение(entry.materials, isDone);
@@ -552,13 +557,23 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
     const first = models.find((m) => m.id === latest.current.модель.id) ?? models[0];
     const rest = models.filter((m) => m.id !== first.id);
 
-    void загрузитьМодельАсинхронно(first, signal).then((entry) => {
-      register(entry);
+    const load = async (cfg: ModelConfig) => {
+      latest.current.onLoadState(cfg.id, 'loading');
+      try {
+        const entry = await загрузитьМодельАсинхронно(cfg, signal);
+        if (signal.cancelled) return;
+        if (entry) register(entry);
+        else latest.current.onLoadState(cfg.id, 'error');
+      } catch {
+        if (!signal.cancelled) latest.current.onLoadState(cfg.id, 'error');
+      }
+    };
+    void (async () => {
+      await загрузитьМаски();
       if (signal.cancelled) return;
-      rest.forEach((cfg) => {
-        void загрузитьМодельАсинхронно(cfg, signal).then(register);
-      });
-    });
+      await load(first);
+      if (!signal.cancelled) rest.forEach((cfg) => { void load(cfg); });
+    })();
 
     const onResize = () => invalidate();
     window.addEventListener('resize', onResize);
@@ -617,10 +632,10 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
   // Глобальное обновление стиля и вида грязи для всех моделей (включая полку слева).
   useEffect(() => {
     entriesRef.current.forEach((entry) => {
-      обновитьГрязь(entry.materials, настройки.грязь, настройки.стилизация);
+      обновитьГрязь(entry.materials, настройки.грязьПоМоделям[entry.id] ?? models.find((model) => model.id === entry.id)?.defaultDirt ?? 'слизь', настройки.стилизация);
     });
     invalidate();
-  }, [настройки.грязь, настройки.стилизация, renderedEntries, invalidate]);
+  }, [настройки.грязьПоМоделям, настройки.стилизация, renderedEntries, invalidate]);
 
   // Завершение 90% и звук финала только для активной модели.
   useEffect(() => {
@@ -831,6 +846,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       const progress = рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, ПОРОГ_ЗАВЕРШЕНИЯ);
       if (forceReport || progress >= ПОРОГ_ЗАВЕРШЕНИЯ - 2 || performance.now() - lastProgressUpdate > 120) {
         lastProgressUpdate = performance.now();
+        latest.current.onModelProgress(entry.id, progress);
         if (entry.id === latest.current.модель.id) latest.current.onProgress(progress);
       }
     };
@@ -921,7 +937,6 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       lastUv.current = null;
       lastMesh.current = null;
     };
-    activeStrokeResetRef.current = resetStroke;
     const up = () => {
       soundEngine.stopScrub();
       if (active) {
@@ -930,10 +945,11 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       }
       resetStroke();
     };
+    activeStrokeResetRef.current = up;
     const context = (event: Event) => event.preventDefault();
     element.addEventListener('pointerdown', down); element.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up); element.addEventListener('contextmenu', context);
-    return () => { activeStrokeResetRef.current = null; resetStroke(); element.removeEventListener('pointerdown', down); element.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); element.removeEventListener('contextmenu', context); };
+    window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up); window.addEventListener('pagehide', up); element.addEventListener('contextmenu', context);
+    return () => { activeStrokeResetRef.current = null; up(); element.removeEventListener('pointerdown', down); element.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); window.removeEventListener('pagehide', up); element.removeEventListener('contextmenu', context); };
   }, [gl, camera, emitter, invalidate]);
 
   useEffect(() => { scene.background = new THREE.Color(палитры[настройки.палитра].фон); }, [scene, настройки.палитра]);
@@ -1038,7 +1054,7 @@ export function ModelScene(props: Props) {
     <OrbitControls ref={controls} makeDefault enablePan={false} minDistance={2.6} maxDistance={8} minPolarAngle={0.1} maxPolarAngle={Math.PI - 0.1} rotateSpeed={0.7} zoomSpeed={0.65} mouseButtons={{ LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }} />
     <ВступительныйОблёт готово={firstReady} завершено={props.завершено} модельId={props.модель.id} controlsRef={controls} />
     <Suspense fallback={null}>
-      <СценаМоделей настройки={props} onProgress={props.onProgress} emitter={emitter} onFirstReady={onFirstReady} />
+      <СценаМоделей key={props.retry} настройки={props} onProgress={props.onProgress} emitter={emitter} onFirstReady={onFirstReady} />
       <ЧастицыГрязи emitter={emitter} />
     </Suspense>
     {props.эффекты && <EffectComposer multisampling={0}><Bloom intensity={0.22} luminanceThreshold={0.85} mipmapBlur /><Vignette eskil={false} offset={0.24} darkness={0.18} /></EffectComposer>}
