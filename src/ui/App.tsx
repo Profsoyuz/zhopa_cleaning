@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ModelScene } from '../game/ModelScene';
 import { models, палитры, type Палитра } from '../game/models';
 import type { Грязь } from '../game/dirtShader';
-import { soundEngine } from '../game/soundEngine';
+import { MUSIC_TRACKS, soundEngine, type MusicTrackId } from '../game/soundEngine';
 import { естьОшибкаХранения } from '../game/cleaningStore';
 
 function КурсорКисти({ radius }: { radius: number }) {
@@ -30,6 +30,8 @@ export default function App() {
   const [styled, setStyled] = useState(true);
   const [effects, setEffects] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [musicEnabled, setMusicEnabled] = useState(true);
+  const [musicTrack, setMusicTrack] = useState<MusicTrackId>('ambient');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reset, setReset] = useState(0);
   const [progress, setProgress] = useState(0);
@@ -88,6 +90,24 @@ export default function App() {
   useEffect(() => {
     soundEngine.setEnabled(soundEnabled);
   }, [soundEnabled]);
+
+  useEffect(() => {
+    soundEngine.setMusicEnabled(musicEnabled);
+  }, [musicEnabled]);
+
+  useEffect(() => {
+    soundEngine.setMusicTrack(musicTrack);
+  }, [musicTrack]);
+
+  useEffect(() => {
+    const unlock = () => soundEngine.unlockAndPreload();
+    window.addEventListener('pointerdown', unlock, { once: true });
+    window.addEventListener('keydown', unlock, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
 
   const changeModel = (index: number) => {
     if (index === modelIndex) return;
@@ -169,6 +189,11 @@ export default function App() {
         <label className="switch-row"><span>Мягкая стилизация</span><input type="checkbox" checked={styled} onChange={(e) => { soundEngine.playUiClick(); setStyled(e.target.checked); }} /><i /></label>
         <label className="switch-row"><span>Мягкий свет</span><input type="checkbox" checked={effects} onChange={(e) => { soundEngine.playUiClick(); setEffects(e.target.checked); }} /><i /></label>
         <label className="switch-row"><span>Звук</span><input type="checkbox" checked={soundEnabled} onChange={(e) => { const next = e.target.checked; setSoundEnabled(next); if (next) { soundEngine.setEnabled(true); soundEngine.playUiClick(); } }} /><i /></label>
+        <label className="switch-row"><span>Музыка</span><input type="checkbox" checked={musicEnabled} disabled={!soundEnabled} onChange={(e) => { const next = e.target.checked; setMusicEnabled(next); if (soundEnabled) soundEngine.playUiClick(); }} /><i /></label>
+        {soundEnabled && musicEnabled && <>
+          <label className="control-label">Мелодия</label>
+          <div className="segmented segmented-three">{MUSIC_TRACKS.map((track) => <button key={track.id} className={musicTrack === track.id ? 'chosen' : ''} onClick={() => { soundEngine.playUiClick(); setMusicTrack(track.id); }}>{track.label}</button>)}</div>
+        </>}
       </div>}
     </aside>
 

@@ -30,9 +30,14 @@ npm run dev
 - `src/game/models.ts` — конфигурации предметов и палитр.
 - `src/game/dirtShader.ts` — материалы и шейдер грязи.
 - `src/game/ModelScene.tsx` — загрузка моделей, 3D-сцена, очистка и частицы.
+- `src/game/soundEngine.ts` — звуковые эффекты чистки и фоновая музыка.
 - `src/ui/` — интерфейс и стили.
 
 Сборка: `npm run build`.
+
+## Аудио и атрибуция
+
+Музыкальные композиции `great-so-far.ogg` и `jazzy-shop.ogg` взяты из набора MVNA — Tim Reichert (`https://tim-reichert.com`, лицензия CC BY-NC 4.0).
 
 ## Прогресс и проверка
 

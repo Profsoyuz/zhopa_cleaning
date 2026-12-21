@@ -24,7 +24,28 @@ const SOUND_FILES: Record<SoundKey, string> = {
 const DUST_KEYS: SoundKey[] = ['dust-1', 'dust-2', 'dust-3', 'dust-4'];
 const SLIME_KEYS: SoundKey[] = ['slime-1', 'slime-2', 'slime-3', 'slime-4', 'slime-5'];
 
-const publicSfx = (path: string) => `${import.meta.env.BASE_URL}${path.replace(/^\/+/, '')}`;
+export type MusicTrackId = 'ambient' | 'workshop' | 'jazzy';
+
+export interface MusicTrackConfig {
+  id: MusicTrackId;
+  label: string;
+  path: string;
+  volume: number;
+}
+
+export const MUSIC_TRACKS: readonly MusicTrackConfig[] = [
+  { id: 'ambient', label: 'Эмбиент', path: 'music/soma-ambient.mp3', volume: 0.22 },
+  { id: 'workshop', label: 'Мастерская', path: 'music/great-so-far.ogg', volume: 0.16 },
+  { id: 'jazzy', label: 'Джаз', path: 'music/jazzy-shop.ogg', volume: 0.16 },
+];
+
+export const getMusicTrack = (id: MusicTrackId): MusicTrackConfig =>
+  MUSIC_TRACKS.find((track) => track.id === id) ?? MUSIC_TRACKS[0];
+
+export const resolveMusicTargetVolume = (soundEnabled: boolean, musicEnabled: boolean, trackId: MusicTrackId): number =>
+  soundEnabled && musicEnabled ? getMusicTrack(trackId).volume : 0;
+
+const publicAsset = (path: string) => `${import.meta.env.BASE_URL}${path.replace(/^\/+/, '')}`;
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -40,6 +61,12 @@ class SoundEngine {
   private lastSlimeIndex = -1;
   private preloaded = false;
   private wetRustleBuffer: AudioBuffer | null = null;
+  private musicEnabled = true;
+  private musicTrack: MusicTrackId = 'ambient';
+  private bgmAudio: HTMLAudioElement | null = null;
+  private bgmLoadedTrack: MusicTrackId | null = null;
+  private bgmFadeTimer: number | null = null;
+  private gestureUnlocked = false;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -77,7 +104,7 @@ class SoundEngine {
     const ctx = this.ensureContext();
     if (!ctx) return null;
 
-    const job = fetch(publicSfx(SOUND_FILES[key]))
+    const job = fetch(publicAsset(SOUND_FILES[key]))
       .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((buf) => ctx.decodeAudioData(buf))
       .then((decoded) => {
@@ -94,8 +121,10 @@ class SoundEngine {
   }
 
   unlockAndPreload() {
+    this.gestureUnlocked = true;
     if (!this.enabled) return;
     this.ensureContext();
+    this.syncMusic();
     if (this.preloaded) return;
     this.preloaded = true;
     (Object.keys(SOUND_FILES) as SoundKey[]).forEach((key) => {
@@ -112,6 +141,97 @@ class SoundEngine {
     if (this.ctx && this.masterGain) {
       this.masterGain.gain.setValueAtTime(enabled ? 0.85 : 0, this.ctx.currentTime);
     }
+    this.syncMusic();
+  }
+
+  setMusicEnabled(enabled: boolean) {
+    this.musicEnabled = enabled;
+    if (enabled) this.gestureUnlocked = true;
+    this.syncMusic();
+  }
+
+  setMusicTrack(track: MusicTrackId) {
+    if (this.musicTrack === track) return;
+    this.musicTrack = track;
+    this.gestureUnlocked = true;
+    this.syncMusic();
+  }
+
+  private ensureMusicElement(): HTMLAudioElement | null {
+    if (typeof Audio === 'undefined') return null;
+    if (!this.bgmAudio) {
+      const audio = new Audio();
+      audio.loop = true;
+      audio.preload = 'auto';
+      audio.volume = 0;
+      this.bgmAudio = audio;
+    }
+    return this.bgmAudio;
+  }
+
+  private clearMusicFade() {
+    if (this.bgmFadeTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(this.bgmFadeTimer);
+      this.bgmFadeTimer = null;
+    }
+  }
+
+  private fadeMusicTo(targetVolume: number, pauseWhenZero: boolean) {
+    this.clearMusicFade();
+    const audio = this.bgmAudio;
+    if (!audio || typeof window === 'undefined') return;
+
+    this.bgmFadeTimer = window.setInterval(() => {
+      const current = audio.volume;
+      const diff = targetVolume - current;
+      if (Math.abs(diff) <= 0.015) {
+        audio.volume = targetVolume;
+        this.clearMusicFade();
+        if (pauseWhenZero && targetVolume === 0) audio.pause();
+        return;
+      }
+      audio.volume = Math.max(0, Math.min(1, current + diff * 0.28));
+    }, 30);
+  }
+
+  private syncMusic() {
+    const targetVolume = resolveMusicTargetVolume(this.enabled, this.musicEnabled, this.musicTrack);
+    if (targetVolume === 0) {
+      this.fadeMusicTo(0, true);
+      return;
+    }
+    if (!this.gestureUnlocked) return;
+
+    const audio = this.ensureMusicElement();
+    if (!audio) return;
+
+    if (this.bgmLoadedTrack !== this.musicTrack) {
+      this.clearMusicFade();
+      audio.pause();
+      audio.src = publicAsset(getMusicTrack(this.musicTrack).path);
+      try {
+        audio.currentTime = 0;
+      } catch {
+        // Игнорируем сброс позиции до загрузки метаданных.
+      }
+      audio.volume = 0;
+      this.bgmLoadedTrack = this.musicTrack;
+    }
+
+    if (audio.paused) {
+      void audio.play()
+        .then(() => {
+          const activeTarget = resolveMusicTargetVolume(this.enabled, this.musicEnabled, this.musicTrack);
+          if (activeTarget > 0) this.fadeMusicTo(activeTarget, false);
+          else audio.pause();
+        })
+        .catch(() => {
+          // Автовоспроизведение может быть отложено браузером до жеста пользователя.
+        });
+      return;
+    }
+
+    this.fadeMusicTo(targetVolume, false);
   }
 
   private pickNonRepeating(pool: SoundKey[], kind: Грязь): SoundKey {

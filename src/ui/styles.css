@@ -41,8 +41,8 @@ button { color: inherit; }
 .palette-choice { display: flex; align-items: center; gap: 5px; padding: 6px 7px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: #71796d; font-size: 9px; cursor: pointer; }
 .palette-choice.selected { border-color: #d4d9cb; background: #eeeee4; color: #43513f; }
 .palette-choice i { width: 8px; height: 8px; border-radius: 50%; }
-.segmented { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; border-radius: 9px; background: #e9e9df; }
-.segmented button { border: 0; border-radius: 7px; padding: 7px; background: transparent; color: #868b80; font-size: 10px; cursor: pointer; }
+.segmented { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; border-radius: 9px; background: #e9e9df; }.segmented-three { grid-template-columns: repeat(3, 1fr); }
+.segmented button { border: 0; border-radius: 7px; padding: 7px 4px; background: transparent; color: #868b80; font-size: 9.5px; cursor: pointer; }
 .segmented button.chosen { color: #465442; background: #f9f7ee; box-shadow: 0 1px 4px #45513e12; }
 .slider-label { display: flex; justify-content: space-between; }.slider-label span { color: #677964; font-variant-numeric: tabular-nums; }
 .brush-slider { width: 100%; accent-color: var(--accent); height: 3px; }
@@ -50,7 +50,7 @@ button { color: inherit; }
 .switch-row { display: flex; justify-content: space-between; align-items: center; padding: 7px 0; color: #656e61; font-size: 10px; position: relative; cursor: pointer; }
 .switch-row input { position: absolute; opacity: 0; }.switch-row i { width: 27px; height: 15px; border-radius: 10px; background: #c9cec0; transition: .2s; position: relative; }
 .switch-row i::after { content: ''; position: absolute; width: 11px; height: 11px; left: 2px; top: 2px; border-radius: 50%; background: white; transition: .2s; box-shadow: 0 1px 2px #4442; }
-.switch-row input:checked + i { background: var(--accent); }.switch-row input:checked + i::after { transform: translateX(12px); }
+.switch-row input:checked + i { background: var(--accent); }.switch-row input:checked + i::after { transform: translateX(12px); }.switch-row input:disabled + i { opacity: .45; cursor: default; }
 .gesture-hint { position: absolute; z-index: 2; left: 4.5%; bottom: 6.5%; display: flex; align-items: center; gap: 10px; color: #83897d; font-size: 9px; letter-spacing: .25px; pointer-events: none; }
 .gesture-hint b { font-size: 8px; color: #697765; letter-spacing: .8px; }
 .mouse-glyph { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid #b8c0b0; border-radius: 50%; font-size: 14px; color: #70806a; }
