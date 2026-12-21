@@ -242,7 +242,7 @@ test('menu prepares intro without playing and reuses it on button press', async 
     assert.equal(requests.length, count, 'start reuses prepared buffers');
     assert.equal(starts.length, 2);
     assert.ok(starts.every(({ offset, time }) => Math.abs(offset - 17.5) < 1e-9 && Math.abs(time - 0.15) < 1e-9));
-    assert.ok(Math.abs(cue.time - 0.39) < 1e-9, 'visual cue follows audio output by 200 ms');
+    assert.ok(Math.abs(cue.time - 0.49) < 1e-9, 'visual cue follows audio output by 300 ms');
   } finally {
     globalThis.fetch = oldFetch;
     if (oldWindow) Object.defineProperty(globalThis, 'window', oldWindow); else delete (globalThis as { window?: unknown }).window;
