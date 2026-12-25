@@ -17,6 +17,7 @@ import {
   вычислитьНатяжениеГриба,
   найтиТочкуНаПоверхности,
   обновитьПружинуГриба,
+  порогОтрываГриба,
 } from './mushrooms';
 import { soundEngine, type AudioStartCue } from './soundEngine';
 import { createStrokeCheckpoint } from './strokeCheckpoint';
@@ -1105,13 +1106,16 @@ function СценаМоделей({ настройки, onProgress, emitter, lin
           mushroom.hoverMix = nextHover;
 
           if (!isGrabbed && (mushroom.pull !== 0 || mushroom.pullVel !== 0)) {
-            const spring = обновитьПружинуГриба(mushroom.pull, mushroom.pullVel, delta);
+            const spring = обновитьПружинуГриба(mushroom.pull, mushroom.pullVel, delta, mushroom.baseScale);
             mushroom.pull = spring.pull;
             mushroom.pullVel = spring.vel;
             if (spring.active) needsMore = true;
           }
 
           const pullFactor = mushroom.pull;
+          const tensionMix = isGrabbed && pullFactor > 0.72 ? (pullFactor - 0.72) / 0.28 : 0;
+          if (tensionMix > 0) needsMore = true;
+          const tremble = tensionMix > 0 ? Math.sin(timeSec * 46 + mushroom.phase) * 0.045 * tensionMix : 0;
           const liftScale = 1 + 0.08 * mushroom.hoverMix + Math.abs(pullFactor) * 0.45;
           const squish = 1 - Math.max(0, pullFactor) * 0.14;
           mushroom.bendGroup.scale.set(
@@ -1119,7 +1123,7 @@ function СценаМоделей({ настройки, onProgress, emitter, lin
             mushroom.baseScale * liftScale,
             mushroom.baseScale * squish,
           );
-          const bendAngle = pullFactor * 0.54 + Math.sin(timeSec * 4.5 + mushroom.phase) * 0.06 * mushroom.hoverMix;
+          const bendAngle = pullFactor * 0.54 + Math.sin(timeSec * 4.5 + mushroom.phase) * 0.06 * mushroom.hoverMix + tremble;
           mushroom.bendGroup.quaternion.setFromAxisAngle(mushroom.bendAxisLocal, bendAngle);
 
           const activeMix = Math.min(1, Math.max(mushroom.hoverMix, Math.max(0, pullFactor)));
@@ -1332,8 +1336,8 @@ function СценаМоделей({ настройки, onProgress, emitter, lin
         const dx = event.clientX - grabbed.startX;
         const dy = event.clientY - grabbed.startY;
         const dist = Math.hypot(dx, dy);
-        const pullInfo = вычислитьНатяжениеГриба(dist);
         const item = grabbed.item;
+        const pullInfo = вычислитьНатяжениеГриба(dist, порогОтрываГриба(item.baseScale));
 
         if (dist > 1) {
           camRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
@@ -1363,7 +1367,7 @@ function СценаМоделей({ настройки, onProgress, emitter, lin
           const remainingList = entry.mushrooms.filter((m) => !m.removed);
           const removedIds = entry.mushrooms.filter((m) => m.removed).map((m) => m.id);
           сохранитьГрибыМодели(entry.id, latest.current.модель.saveVersion, removedIds);
-          soundEngine.playMushroomPop(remainingList.length === 0);
+          soundEngine.playMushroomPop(remainingList.length === 0, item.baseScale);
           latest.current.onMushroomsChange(entry.id, remainingList.length, entry.mushrooms.length);
         } else {
           latest.current.onPullVisual?.({ startX: grabbed.startX, startY: grabbed.startY, x: event.clientX, y: event.clientY, progress: pullInfo.progress });

@@ -190,7 +190,7 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     setAudioReady(false);
-    soundEngine.prepareWorkshopIntro().then(() => {
+    soundEngine.prepareIntro().then(() => {
       if (!cancelled) setAudioReady(true);
     }).catch(() => {
       if (!cancelled) setStartError(true);
@@ -349,10 +349,8 @@ export default function App() {
           return;
         }
         setStarting(true);
-        setMusicTrack('workshop');
-        setMusicLayers(['piano', 'glass']);
         try {
-          const cue = await soundEngine.startWorkshopIntro();
+          const cue = await soundEngine.startIntro();
           // Keep the menu over the scene until the audio-clock reveal moment.
           await new Promise<void>((resolve) => {
             const wait = () => {

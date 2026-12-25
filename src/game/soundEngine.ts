@@ -30,7 +30,7 @@ export type AudioStartCue = { context: AudioContext; time: number };
 
 export type MusicTrackId = 'ambient' | 'workshop' | 'jazzy' | 'poppy' | 'poppy-midpass' | 'quircky';
 
-export const DEFAULT_MUSIC_TRACK: MusicTrackId = 'workshop';
+export const DEFAULT_MUSIC_TRACK: MusicTrackId = 'jazzy';
 
 export interface MusicTrackConfig {
   id: MusicTrackId;
@@ -84,6 +84,7 @@ class SoundEngine {
   private gestureUnlocked = false;
   private layeredMusic: LayeredMusic | null = null;
   private introPreparation: Promise<void> | null = null;
+  private effectPreparation: Promise<void> | null = null;
   private greatSoFarLayers: GreatSoFarLayerId[] = [...DEFAULT_GREAT_SO_FAR_LAYERS];
   private celebrationEnabled = true;
   private celebrationActive = false;
@@ -156,6 +157,44 @@ class SoundEngine {
     (Object.keys(SOUND_FILES) as SoundKey[]).forEach((key) => {
       void this.loadBuffer(key);
     });
+  }
+
+  /** Preload effects and the selected intro track while the menu is visible, without starting playback. */
+  prepareIntro(): Promise<void> {
+    if (this.musicTrack === 'workshop') return this.prepareWorkshopIntro();
+    if (this.effectPreparation) return this.effectPreparation;
+    const ctx = this.ensureContext(false);
+    if (!ctx) return Promise.reject(new Error('Audio is not available'));
+    const audio = this.ensureMusicElement();
+    if (audio && this.bgmLoadedTrack !== this.musicTrack) {
+      audio.src = publicAsset(getMusicTrack(this.musicTrack).path);
+      audio.load?.();
+      this.bgmLoadedTrack = this.musicTrack;
+    }
+    const task = Promise.all(
+      (Object.keys(SOUND_FILES) as SoundKey[]).map((key) => this.loadBuffer(key, false)),
+    ).then(() => {
+      this.preloaded = true;
+    }).catch((error) => {
+      if (this.effectPreparation === task) this.effectPreparation = null;
+      throw error;
+    });
+    this.effectPreparation = task;
+    return task;
+  }
+
+  /** Called directly from the start button so the browser starts the active default track cleanly. */
+  async startIntro(): Promise<AudioStartCue> {
+    if (this.musicTrack === 'workshop') return this.startWorkshopIntro();
+    const ctx = this.ensureContext(false);
+    if (!ctx) throw new Error('Audio is not available');
+    const resume = ctx.state === 'suspended' ? ctx.resume() : Promise.resolve();
+    await Promise.all([resume, this.prepareIntro()]);
+    if (ctx.state !== 'running') throw new Error('Audio could not start');
+    this.gestureUnlocked = true;
+    this.syncMusic();
+    const outputLatency = Number.isFinite(ctx.outputLatency) ? Math.min(0.2, Math.max(0, ctx.outputLatency)) : 0;
+    return { context: ctx, time: ctx.currentTime + outputLatency + 0.15 } satisfies AudioStartCue;
   }
 
   /** Decode the intro and effects while the menu is visible, without starting playback. */
@@ -554,8 +593,8 @@ class SoundEngine {
     this.playOneShot('ui-click', 0.42);
   }
 
-  /** Tactile organic pop for pulling mushrooms off the camera, plus a gentle unlock chime on the last one. */
-  playMushroomPop(isLast = false) {
+  /** Tactile organic pop scaled by mushroom size, plus a gentle unlock chime on the last one. */
+  playMushroomPop(isLast = false, scale = 0.44) {
     if (!this.enabled) return;
     this.unlockAndPreload();
     const ctx = this.ctx;
@@ -563,23 +602,27 @@ class SoundEngine {
     if (!ctx || !out) return;
 
     const now = ctx.currentTime;
-    const pitch = 0.9 + Math.random() * 0.24;
+    const sizeNorm = Number.isFinite(scale) ? Math.max(0, Math.min(1, (scale - 0.2) / 0.76)) : 0.32;
+    const sizePitch = 1.24 - sizeNorm * 0.56;
+    const pitch = sizePitch * (0.94 + Math.random() * 0.12);
+    const popDuration = 0.08 + sizeNorm * 0.055;
+    const popGain = 0.20 + sizeNorm * 0.10;
 
     const osc = ctx.createOscillator();
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(240 * pitch, now);
-    osc.frequency.exponentialRampToValueAtTime(580 * pitch, now + 0.028);
-    osc.frequency.exponentialRampToValueAtTime(175 * pitch, now + 0.09);
+    osc.frequency.exponentialRampToValueAtTime(580 * pitch, now + popDuration * 0.3);
+    osc.frequency.exponentialRampToValueAtTime(175 * pitch, now + popDuration * 0.92);
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.24, now + 0.008);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+    gain.gain.linearRampToValueAtTime(popGain, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + popDuration);
 
     osc.connect(gain);
     gain.connect(out);
     osc.start(now);
-    osc.stop(now + 0.1);
+    osc.stop(now + popDuration + 0.01);
 
     if (isLast) {
       [523.25, 659.25].forEach((freq, i) => {

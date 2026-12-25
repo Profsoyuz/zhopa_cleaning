@@ -27,6 +27,18 @@ export const CAMERA_MUSHROOM_SPOTS: readonly MushroomSpot[] = [
 
 export const MUSHROOM_PULL_THRESHOLD_PX = 34;
 
+/** Maps mushroom scale to 0..1 weight factor (tiny 0.20 -> 0, giant 0.96 -> 1). */
+export function нормализоватьРазмерГриба(scale: number): number {
+  if (!Number.isFinite(scale)) return 0.32;
+  return Math.max(0, Math.min(1, (scale - 0.2) / 0.76));
+}
+
+/** Scales required screen drag distance with mushroom size so big ones feel heavier. */
+export function порогОтрываГриба(scale: number): number {
+  const s = Number.isFinite(scale) ? scale : 0.44;
+  return Math.round(Math.max(26, Math.min(54, 22 + s * 30)));
+}
+
 /** Maps screen drag distance (px) to rubbery stretch, stem bend, and pop trigger. */
 export function вычислитьНатяжениеГриба(dragDistPx: number, thresholdPx = MUSHROOM_PULL_THRESHOLD_PX): {
   progress: number;
@@ -48,11 +60,12 @@ export function вычислитьНатяжениеГриба(dragDistPx: numbe
   };
 }
 
-/** Damped spring-back step when a mushroom is released before popping. */
-export function обновитьПружинуГриба(pull: number, vel: number, delta: number): { pull: number; vel: number; active: boolean } {
+/** Damped spring-back step when a mushroom is released before popping, scaled by weight. */
+export function обновитьПружинуГриба(pull: number, vel: number, delta: number, scale = 0.44): { pull: number; vel: number; active: boolean } {
   const dt = Math.max(0, Math.min(delta, 0.05));
-  const stiffness = 190;
-  const damping = 16;
+  const sizeNorm = нормализоватьРазмерГриба(scale);
+  const stiffness = 245 - sizeNorm * 90;
+  const damping = 18.5 - sizeNorm * 5.0;
   const nextVel = (vel - stiffness * pull * dt) * Math.exp(-damping * dt);
   const nextPull = pull + nextVel * dt;
   if (Math.abs(nextPull) < 0.004 && Math.abs(nextVel) < 0.02) {

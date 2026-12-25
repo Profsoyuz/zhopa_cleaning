@@ -7,6 +7,7 @@ import {
   вычислитьНатяжениеГриба,
   обновитьПружинуГриба,
   найтиТочкуНаПоверхности,
+  порогОтрываГриба,
 } from '../src/game/mushrooms.ts';
 import {
   загрузитьМаски,
@@ -31,11 +32,16 @@ test('mushroom pull math stretches smoothly, pops at threshold, and springs back
   let pull = 0.7;
   let vel = 0;
   for (let i = 0; i < 60; i++) {
-    const step = обновитьПружинуГриба(pull, vel, 0.016);
+    const step = обновитьПружинуГриба(pull, vel, 0.016, 0.44);
     pull = step.pull;
     vel = step.vel;
   }
   assert.ok(Math.abs(pull) < 0.05);
+
+  const tinyThreshold = порогОтрываГриба(0.2);
+  const bigThreshold = порогОтрываГриба(0.96);
+  assert.ok(tinyThreshold < 34);
+  assert.ok(bigThreshold > 45);
 });
 
 test('surface raycaster hits target mesh with outward normal and mushroom spots are unique', () => {

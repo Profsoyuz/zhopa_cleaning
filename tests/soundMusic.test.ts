@@ -13,7 +13,7 @@ test('music tracks use valid public paths and respect mute/enabled gain rules', 
     const mod = await server.ssrLoadModule('/src/game/soundEngine.ts');
     assert.ok(Array.isArray(mod.MUSIC_TRACKS));
     assert.equal(mod.MUSIC_TRACKS.length, 6);
-    assert.equal(mod.DEFAULT_MUSIC_TRACK, 'workshop');
+    assert.equal(mod.DEFAULT_MUSIC_TRACK, 'jazzy');
     for (const track of mod.MUSIC_TRACKS) {
       assert.match(track.path, /^music\/[a-z0-9-]+\.(mp3|ogg)$/);
       assert.ok(track.volume > 0 && track.volume <= 0.7);
@@ -119,6 +119,7 @@ test('completing an object temporarily adds the selected workshop accent', async
   }) as typeof fetch;
   try {
     const { soundEngine } = await server.ssrLoadModule('/src/game/soundEngine.ts');
+    soundEngine.setMusicTrack('workshop');
     soundEngine.unlockAndPreload();
     await new Promise((resolve) => setImmediate(resolve));
     assert.ok(requests.some((url) => url.includes('Base 1 - Piano')));
@@ -246,6 +247,47 @@ test('menu prepares intro without playing and reuses it on button press', async 
   } finally {
     globalThis.fetch = oldFetch;
     if (oldWindow) Object.defineProperty(globalThis, 'window', oldWindow); else delete (globalThis as { window?: unknown }).window;
+    await server.close();
+  }
+});
+
+test('menu prepares default jazzy track without autoplay and starts it on button press', async () => {
+  const server = await createServer({ configFile: false, appType: 'custom', server: { middlewareMode: true, watch: { ignored: ['**'] } } });
+  const oldWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const oldAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
+  const oldFetch = globalThis.fetch;
+  const created: FakeAudio[] = [];
+  class FakeAudio {
+    loop = false; preload = ''; volume = 0; paused = true; src = ''; currentTime = 0; playCalls = 0;
+    constructor() { created.push(this); }
+    load() {}
+    play() { this.paused = false; this.playCalls++; return Promise.resolve(); }
+    pause() { this.paused = true; }
+  }
+  const param = () => ({ value: 0, setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {}, cancelScheduledValues() {}, setTargetAtTime() {} });
+  class FakeContext {
+    currentTime = 0; state = 'suspended'; destination = {}; outputLatency = 0.04;
+    resume() { this.state = 'running'; return Promise.resolve(); }
+    createDynamicsCompressor() { return { threshold: param(), knee: param(), ratio: param(), attack: param(), release: param(), connect() {} }; }
+    createGain() { return { gain: param(), connect() {}, disconnect() {} }; }
+    createBufferSource() { return { buffer: null, loop: false, connect() {}, disconnect() {}, start() {}, stop() {} }; }
+    decodeAudioData() { return Promise.resolve({ duration: 1 }); }
+  }
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { AudioContext: FakeContext, setInterval: () => 1, clearInterval() {} } });
+  Object.defineProperty(globalThis, 'Audio', { configurable: true, value: FakeAudio });
+  globalThis.fetch = (async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(1) } as Response)) as typeof fetch;
+  try {
+    const { soundEngine } = await server.ssrLoadModule('/src/game/soundEngine.ts');
+    await soundEngine.prepareIntro();
+    assert.equal(created.length, 1);
+    assert.match(created[0].src, /music\/jazzy-shop\.ogg$/);
+    assert.equal(created[0].playCalls, 0);
+    await soundEngine.startIntro();
+    assert.equal(created[0].playCalls, 1);
+  } finally {
+    globalThis.fetch = oldFetch;
+    if (oldWindow) Object.defineProperty(globalThis, 'window', oldWindow); else delete (globalThis as { window?: unknown }).window;
+    if (oldAudio) Object.defineProperty(globalThis, 'Audio', oldAudio); else delete (globalThis as { Audio?: unknown }).Audio;
     await server.close();
   }
 });
