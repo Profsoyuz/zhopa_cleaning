@@ -1,0 +1,4 @@
+newmtl shrooms_leaves
+Ka 1.000000 1.000000 1.000000
+Kd 1.000000 1.000000 1.000000
+map_Kd shrooms_leaves_Base_color.png

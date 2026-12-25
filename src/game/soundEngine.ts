@@ -553,6 +553,51 @@ class SoundEngine {
   playUiClick() {
     this.playOneShot('ui-click', 0.42);
   }
+
+  /** Tactile organic pop for pulling mushrooms off the camera, plus a gentle unlock chime on the last one. */
+  playMushroomPop(isLast = false) {
+    if (!this.enabled) return;
+    this.unlockAndPreload();
+    const ctx = this.ctx;
+    const out = this.outputNode;
+    if (!ctx || !out) return;
+
+    const now = ctx.currentTime;
+    const pitch = 0.9 + Math.random() * 0.24;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(240 * pitch, now);
+    osc.frequency.exponentialRampToValueAtTime(580 * pitch, now + 0.028);
+    osc.frequency.exponentialRampToValueAtTime(175 * pitch, now + 0.09);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.24, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.1);
+
+    if (isLast) {
+      [523.25, 659.25].forEach((freq, i) => {
+        const noteOsc = ctx.createOscillator();
+        noteOsc.type = 'sine';
+        const t = now + 0.08 + i * 0.075;
+        noteOsc.frequency.setValueAtTime(freq, t);
+        const noteGain = ctx.createGain();
+        noteGain.gain.setValueAtTime(0.001, t);
+        noteGain.gain.linearRampToValueAtTime(0.14, t + 0.015);
+        noteGain.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+        noteOsc.connect(noteGain);
+        noteGain.connect(out);
+        noteOsc.start(t);
+        noteOsc.stop(t + 0.44);
+      });
+    }
+  }
 }
 
 export const soundEngine = new SoundEngine();

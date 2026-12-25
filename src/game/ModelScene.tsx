@@ -10,8 +10,14 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { палитры, models, ПОРОГ_ЗАВЕРШЕНИЯ, type ModelConfig, type Палитра } from './models';
 import { наложитьГрязь, обновитьГрязь, обновитьМатрицуОбъекта, установитьЗавершение, type Грязь } from './dirtShader';
-import { восстановитьМаску, сохранитьМаскуМодели, сброситьМаскиМодели, загрузитьМаски } from './cleaningStore';
+import { восстановитьГрибыМодели, восстановитьМаску, сохранитьГрибыМодели, сохранитьМаскуМодели, сброситьМаскиМодели, загрузитьМаски } from './cleaningStore';
 import { оценитьЧистотуМаски, рассчитатьПрогрессОчистки } from './cleaningProgress';
+import {
+  CAMERA_MUSHROOM_SPOTS,
+  вычислитьНатяжениеГриба,
+  найтиТочкуНаПоверхности,
+  обновитьПружинуГриба,
+} from './mushrooms';
 import { soundEngine, type AudioStartCue } from './soundEngine';
 import { createStrokeCheckpoint } from './strokeCheckpoint';
 import { shouldApplyDab } from './brushDab';
@@ -41,15 +47,43 @@ type Настройки = {
   hoveredModelId: string | null;
   completedIds: string[];
 };
-type Props = Настройки & { onProgress: (value: number) => void; onModelProgress: (id: string, value: number) => void; onLoadState: (id: string, state: 'loading' | 'ready' | 'error') => void; retry: number; startCue: AudioStartCue | null };
+type MushroomPullVisual = { startX: number; startY: number; x: number; y: number; progress: number } | null;
+
+type Props = Настройки & {
+  onProgress: (value: number) => void;
+  onModelProgress: (id: string, value: number) => void;
+  onLoadState: (id: string, state: 'loading' | 'ready' | 'error') => void;
+  onMushroomsChange: (id: string, remaining: number, total: number) => void;
+  onMushroomHover?: (hovered: boolean) => void;
+  onPullVisual?: (visual: MushroomPullVisual) => void;
+  retry: number;
+  startCue: AudioStartCue | null;
+};
 type Пробник = { point: THREE.Vector3; normal: THREE.Vector3; uv: THREE.Vector2; meshIndex: number; cleanliness: number };
 type Излучатель = { current: ((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь) => void) | null };
+type ВспышкаЛинийИзлучатель = { current: ((point: THREE.Vector3, normal: THREE.Vector3) => void) | null };
+type MushroomItem = {
+  id: string;
+  pivot: THREE.Group;
+  bendGroup: THREE.Group;
+  hitMesh: THREE.Mesh;
+  materials: THREE.MeshPhongMaterial[];
+  localNormal: THREE.Vector3;
+  baseScale: number;
+  removed: boolean;
+  hoverMix: number;
+  pull: number;
+  pullVel: number;
+  bendAxisLocal: THREE.Vector3;
+  phase: number;
+};
 type LoadedEntry = {
   id: string;
   wrapper: THREE.Group;
   root: THREE.Object3D;
   probes: Пробник[];
   materials: THREE.Material[];
+  mushrooms: MushroomItem[];
   cleanedCount: number;
   modelScale: number;
   completionThreshold: number;
@@ -176,6 +210,105 @@ function развернутьГраниНаружу(geometry: THREE.BufferGeomet
   }
   const normals = geometry.getAttribute('normal');
   if (normals) for (let i = 0; i < normals.count; i++) normals.setXYZ(i, -normals.getX(i), -normals.getY(i), -normals.getZ(i));
+}
+
+function ВспышкаЛинийГриба({ emitter }: { emitter: ВспышкаЛинийИзлучатель }) {
+  const { invalidate } = useThree();
+  const maxLines = 72;
+  const positions = useMemo(() => new Float32Array(maxLines * 6), []);
+  const colors = useMemo(() => new Float32Array(maxLines * 6), []);
+  const lines = useMemo(() => Array.from({ length: maxLines }, () => ({
+    origin: new THREE.Vector3(),
+    dir: new THREE.Vector3(),
+    speed: 0,
+    len: 0,
+    life: 0,
+    maxLife: 1,
+  })), []);
+  const cursor = useRef(0);
+  const geometry = useMemo(() => {
+    positions.fill(100000);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3).setUsage(THREE.DynamicDrawUsage));
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 100);
+    return g;
+  }, [positions, colors]);
+  const material = useMemo(() => new THREE.LineBasicMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.95,
+    depthWrite: false,
+  }), []);
+
+  useEffect(() => {
+    const up = new THREE.Vector3(0, 1, 0);
+    const alt = new THREE.Vector3(1, 0, 0);
+    const t1 = new THREE.Vector3();
+    const t2 = new THREE.Vector3();
+
+    emitter.current = (point, normal) => {
+      const n = normal.clone().normalize();
+      const ref = Math.abs(n.dot(up)) > 0.9 ? alt : up;
+      t1.crossVectors(ref, n).normalize();
+      t2.crossVectors(n, t1).normalize();
+      const count = 12;
+      for (let j = 0; j < count; j++) {
+        const index = cursor.current++ % maxLines;
+        const item = lines[index];
+        const angle = (j / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+        const lift = 0.25 + Math.random() * 0.55;
+        const radial = Math.sqrt(Math.max(0.05, 1 - lift * lift));
+        item.dir.copy(n).multiplyScalar(lift)
+          .addScaledVector(t1, Math.cos(angle) * radial)
+          .addScaledVector(t2, Math.sin(angle) * radial)
+          .normalize();
+        item.origin.copy(point).addScaledVector(n, 0.03).addScaledVector(item.dir, 0.03);
+        item.speed = 0.9 + Math.random() * 0.6;
+        item.len = 0.09 + Math.random() * 0.09;
+        item.maxLife = item.life = 0.28 + Math.random() * 0.1;
+      }
+      invalidate();
+    };
+    return () => { emitter.current = null; geometry.dispose(); material.dispose(); };
+  }, [emitter, geometry, material, lines, invalidate]);
+
+  useFrame((_, delta) => {
+    let active = false;
+    for (let i = 0; i < maxLines; i++) {
+      const item = lines[i];
+      if (item.life <= 0) continue;
+      item.life -= delta;
+      const offset = i * 6;
+      if (item.life <= 0) {
+        positions.fill(100000, offset, offset + 6);
+        colors.fill(0, offset, offset + 6);
+        active = true;
+        continue;
+      }
+      active = true;
+      const t = 1 - item.life / item.maxLife;
+      const tailDist = item.speed * item.maxLife * Math.pow(t, 0.72);
+      const headDist = item.speed * item.maxLife * Math.pow(t, 0.45) + item.len * (1 - t * 0.75);
+      positions[offset] = item.origin.x + item.dir.x * tailDist;
+      positions[offset + 1] = item.origin.y + item.dir.y * tailDist;
+      positions[offset + 2] = item.origin.z + item.dir.z * tailDist;
+      positions[offset + 3] = item.origin.x + item.dir.x * headDist;
+      positions[offset + 4] = item.origin.y + item.dir.y * headDist;
+      positions[offset + 5] = item.origin.z + item.dir.z * headDist;
+
+      const fade = Math.max(0, 1 - t * t);
+      colors[offset] = 0.98 * fade; colors[offset + 1] = 0.93 * fade; colors[offset + 2] = 0.76 * fade;
+      colors[offset + 3] = 1 * fade; colors[offset + 4] = 0.97 * fade; colors[offset + 5] = 0.84 * fade;
+    }
+    if (active) {
+      (geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+      (geometry.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
+      invalidate();
+    }
+  });
+
+  return <lineSegments geometry={geometry} material={material} frustumCulled={false} />;
 }
 
 function ЧастицыГрязи({ emitter }: { emitter: Излучатель }) {
@@ -374,12 +507,14 @@ function подготовитьКорневойОбъект(config: ModelConfig,
   });
   const cleanedCount = probes.reduce((sum, probe) => sum + probe.cleanliness, 0);
 
+  const mushrooms: MushroomItem[] = [];
   return {
     id: config.id,
     wrapper,
     root,
     probes,
     materials,
+    mushrooms,
     cleanedCount,
     modelScale: config.scale,
     completionThreshold: config.completionThreshold ?? ПОРОГ_ЗАВЕРШЕНИЯ,
@@ -393,12 +528,162 @@ function подготовитьКорневойОбъект(config: ModelConfig,
   };
 }
 
+const MUSHROOM_TINT = '#c8d0ba';
+const MUSHROOM_REST_EMISSIVE = new THREE.Color('#b9c9a2');
+const MUSHROOM_ACTIVE_EMISSIVE = new THREE.Color('#f5ce97');
+
+function загрузитьПрефабГриба(): Promise<THREE.Object3D | null> {
+  return new Promise((resolve) => {
+    const basePath = `${import.meta.env.BASE_URL}models/camera/`;
+    const mtlLoader = new MTLLoader();
+    mtlLoader.setPath(basePath);
+    mtlLoader.load('mushroom.mtl', (materials) => {
+      materials.preload();
+      Object.values(materials.materials).forEach((material) => {
+        const textured = material as THREE.MeshPhongMaterial;
+        if (textured.map) textured.map.colorSpace = THREE.SRGBColorSpace;
+        textured.color?.set(MUSHROOM_TINT);
+        textured.emissive = MUSHROOM_REST_EMISSIVE.clone();
+        textured.emissiveIntensity = 0.08;
+        textured.side = THREE.DoubleSide;
+      });
+      const obj = new OBJLoader();
+      obj.setMaterials(materials);
+      obj.load(`${basePath}mushroom.obj`, (root) => {
+        root.traverse((child) => {
+          if (!(child instanceof THREE.Mesh)) return;
+          if (child.geometry.index) child.geometry = child.geometry.toNonIndexed();
+          развернутьГраниНаружу(child.geometry);
+          const pos = child.geometry.getAttribute('position');
+          if (pos) {
+            const bounds = new THREE.Box3().setFromBufferAttribute(pos as THREE.BufferAttribute);
+            child.geometry.translate(0, -bounds.min.y, 0);
+          }
+        });
+        resolve(root);
+      }, undefined, () => resolve(null));
+    }, undefined, () => resolve(null));
+  });
+}
+
+function применитьШейдерКорняГриба(material: THREE.MeshPhongMaterial) {
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <common>',
+      '#include <common>\nvarying float vMushroomY;',
+    );
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\nvMushroomY = position.y;',
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <common>',
+      '#include <common>\nvarying float vMushroomY;',
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      '#include <color_fragment>\nfloat stemRoot = smoothstep(0.0, 0.16, vMushroomY);\ndiffuseColor.rgb = mix(vec3(0.14, 0.24, 0.17), diffuseColor.rgb, stemRoot);',
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= smoothstep(0.03, 0.22, vMushroomY);',
+    );
+  };
+  material.customProgramCacheKey = () => 'mushroom-swamp-root-v1';
+}
+
+function прикрепитьГрибыКамеры(entry: LoadedEntry, prefab: THREE.Object3D) {
+  const up = new THREE.Vector3(0, 1, 0);
+  const removedSaved = восстановитьГрибыМодели(entry.id, 1);
+  const hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, colorWrite: false });
+  const hitGeo = new THREE.CylinderGeometry(0.18, 0.14, 0.44, 8);
+
+  CAMERA_MUSHROOM_SPOTS.forEach((spot, index) => {
+    const hit = найтиТочкуНаПоверхности(entry.root, spot.rayOrigin, spot.rayDir);
+    if (!hit) return;
+
+    const pivot = new THREE.Group();
+    const embed = (0.024 + 0.038 * spot.tilt) * spot.scale;
+    pivot.position.copy(hit.point).addScaledVector(hit.normal, -embed);
+    pivot.quaternion.setFromUnitVectors(up, hit.normal);
+
+    const tiltGroup = new THREE.Group();
+    tiltGroup.rotation.order = 'YXZ';
+    tiltGroup.rotation.y = spot.spin;
+    tiltGroup.rotation.x = spot.tilt;
+
+    const bendGroup = new THREE.Group();
+    bendGroup.scale.setScalar(spot.scale);
+
+    const modelClone = prefab.clone(true);
+    const itemMaterials: THREE.MeshPhongMaterial[] = [];
+    modelClone.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      child.castShadow = true;
+      child.receiveShadow = true;
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      const cloned = mats.map((m) => {
+        const copy = m.clone() as THREE.MeshPhongMaterial;
+        copy.color?.set(MUSHROOM_TINT);
+        copy.emissive = MUSHROOM_REST_EMISSIVE.clone();
+        copy.emissiveIntensity = 0.08;
+        copy.side = THREE.DoubleSide;
+        применитьШейдерКорняГриба(copy);
+        itemMaterials.push(copy);
+        return copy;
+      });
+      child.material = Array.isArray(child.material) ? cloned : cloned[0];
+    });
+
+    const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+    hitMesh.position.y = 0.18;
+    if (spot.scale < 0.3) hitMesh.scale.setScalar(1.35);
+    hitMesh.userData.mushroomId = spot.id;
+
+    bendGroup.add(modelClone, hitMesh);
+    tiltGroup.add(bendGroup);
+    pivot.add(tiltGroup);
+    entry.wrapper.add(pivot);
+
+    const removed = removedSaved.has(spot.id);
+    pivot.visible = !removed;
+    entry.mushrooms.push({
+      id: spot.id,
+      pivot,
+      bendGroup,
+      hitMesh,
+      materials: itemMaterials,
+      localNormal: hit.normal.clone(),
+      baseScale: spot.scale,
+      removed,
+      hoverMix: 0,
+      pull: 0,
+      pullVel: 0,
+      bendAxisLocal: new THREE.Vector3(1, 0, 0),
+      phase: index * 1.15,
+    });
+  });
+}
+
 function загрузитьМодельАсинхронно(config: ModelConfig, signal: { cancelled: boolean }): Promise<LoadedEntry | null> {
   return new Promise((resolve, reject) => {
     const путь = config.url.slice(0, config.url.lastIndexOf('/') + 1);
     const finish = (root: THREE.Object3D) => {
       if (signal.cancelled) { очиститьОбъект(root); resolve(null); return; }
-      try { resolve(подготовитьКорневойОбъект(config, root)); }
+      try {
+        const entry = подготовитьКорневойОбъект(config, root);
+        if (config.id === 'camera') {
+          void загрузитьПрефабГриба().then((prefab) => {
+            if (signal.cancelled) { очиститьОбъект(entry.wrapper); resolve(null); return; }
+            if (prefab) {
+              прикрепитьГрибыКамеры(entry, prefab);
+            }
+            resolve(entry);
+          });
+          return;
+        }
+        resolve(entry);
+      }
       catch (error) { очиститьОбъект(root); reject(error); }
     };
     const withCleanTexture = (root: THREE.Object3D) => {
@@ -479,7 +764,7 @@ function очиститьОбъект(root: THREE.Object3D) {
   (root.userData.cleanTexture as THREE.Texture | undefined)?.dispose();
 }
 
-function СценаМоделей({ настройки, onProgress, emitter, onFirstReady }: { настройки: Props; onProgress: Props['onProgress']; emitter: Излучатель; onFirstReady: (ready: boolean) => void }) {
+function СценаМоделей({ настройки, onProgress, emitter, lineBurstEmitter, onFirstReady }: { настройки: Props; onProgress: Props['onProgress']; emitter: Излучатель; lineBurstEmitter: ВспышкаЛинийИзлучатель; onFirstReady: (ready: boolean) => void }) {
   const { camera, gl, scene, invalidate } = useThree();
   const entriesRef = useRef(new Map<string, LoadedEntry>());
   const [renderedEntries, setRenderedEntries] = useState<LoadedEntry[]>([]);
@@ -489,6 +774,8 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
   const previousReset = useRef(настройки.сброс);
   const previousTestSeq = useRef(0);
   const completedModels = useRef(new Set<string>());
+  const hoveredMushroomIdRef = useRef<string | null>(null);
+  const grabbedMushroomRef = useRef<{ item: MushroomItem; startX: number; startY: number; worldNormal: THREE.Vector3 } | null>(null);
   const reducedMotionQuery = useMemo(() => window.matchMedia('(prefers-reduced-motion: reduce)'), []);
   const unprojectVec = useMemo(() => new THREE.Vector3(), []);
   const arcVec = useMemo(() => new THREE.Vector3(), []);
@@ -538,6 +825,10 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       entry.wasActive = isActive;
       cur.onLoadState(entry.id, 'ready');
       cur.onModelProgress(entry.id, рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent, entry.displayRawProgress));
+      if (entry.mushrooms.length) {
+        const remaining = entry.mushrooms.filter((m) => !m.removed).length;
+        cur.onMushroomsChange(entry.id, remaining, entry.mushrooms.length);
+      }
       обновитьГрязь(entry.materials, cur.грязьПоМоделям[entry.id] ?? models.find((model) => model.id === entry.id)?.defaultDirt ?? 'слизь', cur.стилизация);
       const isDone = cur.completedIds.includes(entry.id) || рассчитатьПрогрессОчистки(entry.cleanedCount, entry.probes.length, entry.completionThreshold, entry.finishAtDisplayPercent, entry.displayRawProgress) >= 100;
       if (isDone) completedModels.current.add(entry.id);
@@ -589,7 +880,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
     return () => {
       signal.cancelled = true;
       window.removeEventListener('resize', onResize);
-      loaded.forEach((entry) => очиститьОбъект(entry.root));
+      loaded.forEach((entry) => очиститьОбъект(entry.wrapper));
       loaded.clear();
       onFirstReady(false);
     };
@@ -598,6 +889,9 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
   // Перелёт при переключении активной модели и обновление прогресса.
   useEffect(() => {
     activeStrokeResetRef.current?.();
+    hoveredMushroomIdRef.current = null;
+    latest.current.onMushroomHover?.(false);
+    latest.current.onPullVisual?.(null);
     const activeId = настройки.модель.id;
     const now = performance.now();
     const reduce = reducedMotionQuery.matches;
@@ -673,9 +967,25 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
         });
         entry.probes.forEach((probe) => { probe.cleanliness = 0; });
         entry.cleanedCount = 0;
+        if (entry.mushrooms.length) {
+          entry.mushrooms.forEach((m) => {
+            m.removed = false;
+            m.pull = 0;
+            m.pullVel = 0;
+            m.hoverMix = 0;
+            m.pivot.visible = true;
+            m.bendGroup.quaternion.identity();
+            m.bendGroup.scale.setScalar(m.baseScale);
+          });
+          latest.current.onMushroomsChange(entry.id, entry.mushrooms.length, entry.mushrooms.length);
+        }
         установитьЗавершение(entry.materials, false);
         обновитьГрязь(entry.materials, настройки.грязь, настройки.стилизация);
       }
+      hoveredMushroomIdRef.current = null;
+      grabbedMushroomRef.current = null;
+      latest.current.onMushroomHover?.(false);
+      latest.current.onPullVisual?.(null);
       сброситьМаскиМодели(настройки.модель.id);
       onProgress(0);
       invalidate();
@@ -782,6 +1092,46 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
 
     entriesRef.current.forEach((entry) => {
       const isActive = entry.id === activeId;
+      if (isActive && entry.mushrooms.length) {
+        const bloomOn = latest.current.эффекты;
+        const timeSec = now * 0.001;
+        for (const mushroom of entry.mushrooms) {
+          if (mushroom.removed) continue;
+          const isGrabbed = grabbedMushroomRef.current?.item === mushroom;
+          const isHovered = hoveredMushroomIdRef.current === mushroom.id;
+          const desiredHover = isHovered || isGrabbed ? 1 : 0;
+          const nextHover = reduce ? desiredHover : шагСглаживанияНаведения(mushroom.hoverMix, desiredHover, delta, 16);
+          if (nextHover !== desiredHover) needsMore = true;
+          mushroom.hoverMix = nextHover;
+
+          if (!isGrabbed && (mushroom.pull !== 0 || mushroom.pullVel !== 0)) {
+            const spring = обновитьПружинуГриба(mushroom.pull, mushroom.pullVel, delta);
+            mushroom.pull = spring.pull;
+            mushroom.pullVel = spring.vel;
+            if (spring.active) needsMore = true;
+          }
+
+          const pullFactor = mushroom.pull;
+          const liftScale = 1 + 0.08 * mushroom.hoverMix + Math.abs(pullFactor) * 0.45;
+          const squish = 1 - Math.max(0, pullFactor) * 0.14;
+          mushroom.bendGroup.scale.set(
+            mushroom.baseScale * squish,
+            mushroom.baseScale * liftScale,
+            mushroom.baseScale * squish,
+          );
+          const bendAngle = pullFactor * 0.54 + Math.sin(timeSec * 4.5 + mushroom.phase) * 0.06 * mushroom.hoverMix;
+          mushroom.bendGroup.quaternion.setFromAxisAngle(mushroom.bendAxisLocal, bendAngle);
+
+          const activeMix = Math.min(1, Math.max(mushroom.hoverMix, Math.max(0, pullFactor)));
+          const baseGlow = bloomOn ? 0.08 : 0.02;
+          const hoverGlow = bloomOn ? 0.36 : 0.18;
+          const glow = baseGlow + hoverGlow * activeMix;
+          mushroom.materials.forEach((mat) => {
+            mat.emissive.lerpColors(MUSHROOM_REST_EMISSIVE, MUSHROOM_ACTIVE_EMISSIVE, activeMix);
+            mat.emissiveIntensity = glow;
+          });
+        }
+      }
       const desiredMix = !isActive && hoveredId === entry.id ? 1 : 0;
       if (reduce) {
         entry.hoverMix = desiredMix;
@@ -927,11 +1277,37 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       if (now - lastProgressUpdate > 120) syncProbeProgress();
     };
 
+    const hitMushroomForEvent = (event: PointerEvent, entry: LoadedEntry): MushroomItem | null => {
+      const candidates = entry.mushrooms.filter((m) => !m.removed).map((m) => m.hitMesh);
+      if (!candidates.length) return null;
+      const rect = element.getBoundingClientRect();
+      mouse.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
+      raycaster.setFromCamera(mouse, camera);
+      const hit = raycaster.intersectObjects(candidates, false)[0];
+      if (!hit) return null;
+      const id = hit.object.userData.mushroomId as string | undefined;
+      return entry.mushrooms.find((m) => m.id === id && !m.removed) ?? null;
+    };
+
     const down = (event: PointerEvent) => {
       if (event.button !== 0) return;
       const entry = entriesRef.current.get(latest.current.модель.id);
       if (!entry || entry.flyFrom || latest.current.завершено) return;
       soundEngine.unlockAndPreload();
+      const hasMushrooms = entry.mushrooms.some((m) => !m.removed);
+      if (hasMushrooms) {
+        const picked = hitMushroomForEvent(event, entry);
+        if (picked) {
+          const worldNormal = picked.localNormal.clone().transformDirection(entry.wrapper.matrixWorld).normalize();
+          grabbedMushroomRef.current = { item: picked, startX: event.clientX, startY: event.clientY, worldNormal };
+          hoveredMushroomIdRef.current = picked.id;
+          latest.current.onMushroomHover?.(true);
+          latest.current.onPullVisual?.({ startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, progress: 0 });
+          element.setPointerCapture?.(event.pointerId);
+          invalidate();
+        }
+        return;
+      }
       active = true;
       strokeModelId = entry.id;
       strokeModelVersion = latest.current.модель.saveVersion;
@@ -943,8 +1319,81 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
       dab(event, true);
       element.setPointerCapture?.(event.pointerId);
     };
-    const move = (event: PointerEvent) => { if (active && (event.buttons & 1) !== 0) dab(event, false); };
+    const camRight = new THREE.Vector3();
+    const camUp = new THREE.Vector3();
+    const dragWorld = new THREE.Vector3();
+    const dragLocal = new THREE.Vector3();
+    const pivotQuatInv = new THREE.Quaternion();
+    const move = (event: PointerEvent) => {
+      const grabbed = grabbedMushroomRef.current;
+      if (grabbed && (event.buttons & 1) !== 0) {
+        const entry = entriesRef.current.get(latest.current.модель.id);
+        if (!entry) return;
+        const dx = event.clientX - grabbed.startX;
+        const dy = event.clientY - grabbed.startY;
+        const dist = Math.hypot(dx, dy);
+        const pullInfo = вычислитьНатяжениеГриба(dist);
+        const item = grabbed.item;
+
+        if (dist > 1) {
+          camRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
+          camUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
+          dragWorld.set(0, 0, 0).addScaledVector(camRight, dx).addScaledVector(camUp, -dy).normalize();
+          (item.bendGroup.parent ?? item.pivot).getWorldQuaternion(pivotQuatInv).invert();
+          dragLocal.copy(dragWorld).applyQuaternion(pivotQuatInv);
+          const axis = new THREE.Vector3(dragLocal.z, 0, -dragLocal.x);
+          if (axis.lengthSq() > 1e-5) item.bendAxisLocal.copy(axis.normalize());
+        }
+        item.pull = pullInfo.stretch / 0.45;
+        if (pullInfo.popped) {
+          item.removed = true;
+          item.pull = 0;
+          item.pullVel = 0;
+          item.pivot.visible = false;
+          grabbedMushroomRef.current = null;
+          hoveredMushroomIdRef.current = null;
+          latest.current.onMushroomHover?.(false);
+          latest.current.onPullVisual?.(null);
+
+          const worldPoint = new THREE.Vector3();
+          item.pivot.getWorldPosition(worldPoint);
+          const worldNormal = item.localNormal.clone().transformDirection(entry.wrapper.matrixWorld).normalize();
+          lineBurstEmitter.current?.(worldPoint, worldNormal);
+
+          const remainingList = entry.mushrooms.filter((m) => !m.removed);
+          const removedIds = entry.mushrooms.filter((m) => m.removed).map((m) => m.id);
+          сохранитьГрибыМодели(entry.id, latest.current.модель.saveVersion, removedIds);
+          soundEngine.playMushroomPop(remainingList.length === 0);
+          latest.current.onMushroomsChange(entry.id, remainingList.length, entry.mushrooms.length);
+        } else {
+          latest.current.onPullVisual?.({ startX: grabbed.startX, startY: grabbed.startY, x: event.clientX, y: event.clientY, progress: pullInfo.progress });
+        }
+        invalidate();
+        return;
+      }
+      if (!active && (event.buttons & 2) === 0) {
+        const entry = entriesRef.current.get(latest.current.модель.id);
+        if (entry && entry.mushrooms.some((m) => !m.removed)) {
+          const hovered = hitMushroomForEvent(event, entry);
+          const nextId = hovered?.id ?? null;
+          if (hoveredMushroomIdRef.current !== nextId) {
+            hoveredMushroomIdRef.current = nextId;
+            latest.current.onMushroomHover?.(nextId !== null);
+            invalidate();
+          }
+        } else if (hoveredMushroomIdRef.current !== null) {
+          hoveredMushroomIdRef.current = null;
+          latest.current.onMushroomHover?.(false);
+        }
+      }
+      if (active && (event.buttons & 1) !== 0) dab(event, false);
+    };
     const resetStroke = () => {
+      if (grabbedMushroomRef.current) {
+        grabbedMushroomRef.current = null;
+        latest.current.onPullVisual?.(null);
+        invalidate();
+      }
       soundEngine.stopScrub();
       checkpoint.clear();
       pendingProbeMeshes.clear();
@@ -970,7 +1419,7 @@ function СценаМоделей({ настройки, onProgress, emitter, onF
     element.addEventListener('pointerdown', down); element.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up); window.addEventListener('pagehide', up); element.addEventListener('contextmenu', context);
     return () => { activeStrokeResetRef.current = null; up(); window.clearInterval(checkpointTimer); document.removeEventListener('visibilitychange', onVisibilityChange); element.removeEventListener('pointerdown', down); element.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); window.removeEventListener('pagehide', up); element.removeEventListener('contextmenu', context); };
-  }, [gl, camera, emitter, invalidate]);
+  }, [gl, camera, emitter, lineBurstEmitter, invalidate]);
 
   useEffect(() => { scene.background = new THREE.Color(палитры[настройки.палитра].фон); }, [scene, настройки.палитра]);
 
@@ -1060,24 +1509,40 @@ function ВступительныйОблёт({ готово, завершено
 export function ModelScene(props: Props) {
   const [firstReady, setFirstReady] = useState(false);
   const emitter = useRef<((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь) => void) | null>(null);
+  const lineBurstEmitter = useRef<((point: THREE.Vector3, normal: THREE.Vector3) => void) | null>(null);
   const controls = useRef<OrbitControlsImpl | null>(null);
   const onFirstReady = useCallback((ready: boolean) => setFirstReady(ready), []);
   const bg = палитры[props.палитра].фон;
   const initialDistance = useMemo(() => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 4.6 : 3.4, []);
-  return <Canvas className="game-canvas" frameloop="demand" camera={{ position: [0, 0, initialDistance], fov: 38, near: 0.1, far: 30 }} dpr={[1, 1.1]} gl={{ antialias: true, alpha: false }} onCreated={({ gl }) => { gl.outputColorSpace = THREE.SRGBColorSpace; gl.toneMapping = THREE.NoToneMapping; }}>
+  return <Canvas shadows className="game-canvas" frameloop="demand" camera={{ position: [0, 0, initialDistance], fov: 38, near: 0.1, far: 30 }} dpr={[1, 1.1]} gl={{ antialias: true, alpha: false }} onCreated={({ gl }) => { gl.outputColorSpace = THREE.SRGBColorSpace; gl.toneMapping = THREE.NoToneMapping; }}>
     <color attach="background" args={[bg]} />
-    <ambientLight intensity={props.эффекты ? 1.15 : 0.72} color="#fff5e6" />
-    <hemisphereLight color="#fff6e8" groundColor="#ded6c4" intensity={props.эффекты ? 1.15 : 0.6} />
-    <directionalLight position={[3, 5, 4]} intensity={props.эффекты ? 1.65 : 0.85} color="#fff2d6" />
-    <directionalLight position={[0, -4, 4]} intensity={props.эффекты ? 1.2 : 0.45} color="#ffe2ba" />
-    <directionalLight position={[-4, 1, -2]} intensity={props.эффекты ? 0.95 : 0.45} color="#d0e0cc" />
-    <directionalLight position={[-2, -4, -4]} intensity={props.эффекты ? 1.1 : 0.45} color="#f5e6cf" />
-    <directionalLight position={[4, -1, -3]} intensity={props.эффекты ? 0.85 : 0.35} color="#e8efe2" />
+    <ambientLight intensity={props.эффекты ? 0.9 : 0.62} color="#fff5e6" />
+    <hemisphereLight color="#fff6e8" groundColor="#ded6c4" intensity={props.эффекты ? 0.95 : 0.52} />
+    <directionalLight
+      position={[3, 5, 4]}
+      intensity={props.эффекты ? 2.1 : 1.15}
+      color="#fff2d6"
+      castShadow
+      shadow-mapSize={[1024, 1024]}
+      shadow-camera-near={1}
+      shadow-camera-far={15}
+      shadow-camera-left={-2.8}
+      shadow-camera-right={2.8}
+      shadow-camera-top={2.8}
+      shadow-camera-bottom={-2.8}
+      shadow-bias={-0.0005}
+      shadow-normalBias={0.03}
+    />
+    <directionalLight position={[0, -4, 4]} intensity={props.эффекты ? 1.05 : 0.4} color="#ffe2ba" />
+    <directionalLight position={[-4, 1, -2]} intensity={props.эффекты ? 0.85 : 0.4} color="#d0e0cc" />
+    <directionalLight position={[-2, -4, -4]} intensity={props.эффекты ? 0.95 : 0.4} color="#f5e6cf" />
+    <directionalLight position={[4, -1, -3]} intensity={props.эффекты ? 0.8 : 0.32} color="#e8efe2" />
     <OrbitControls ref={controls} makeDefault enablePan={false} minDistance={2.6} maxDistance={8} minPolarAngle={0.1} maxPolarAngle={Math.PI - 0.1} rotateSpeed={0.7} zoomSpeed={0.65} mouseButtons={{ LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }} />
     <ВступительныйОблёт готово={firstReady && !!props.startCue} завершено={props.завершено} модельId={props.модель.id} controlsRef={controls} startCue={props.startCue} />
     <Suspense fallback={null}>
-      <СценаМоделей key={props.retry} настройки={props} onProgress={props.onProgress} emitter={emitter} onFirstReady={onFirstReady} />
+      <СценаМоделей key={props.retry} настройки={props} onProgress={props.onProgress} emitter={emitter} lineBurstEmitter={lineBurstEmitter} onFirstReady={onFirstReady} />
       <ЧастицыГрязи emitter={emitter} />
+      <ВспышкаЛинийГриба emitter={lineBurstEmitter} />
     </Suspense>
     {props.эффекты && <EffectComposer multisampling={0}><Bloom intensity={0.22} luminanceThreshold={0.85} mipmapBlur /><Vignette eskil={false} offset={0.24} darkness={0.18} /></EffectComposer>}
   </Canvas>;

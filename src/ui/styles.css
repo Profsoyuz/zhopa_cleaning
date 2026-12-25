@@ -6,9 +6,15 @@ button { color: inherit; }
 .app-shell { position: relative; width: 100vw; height: 100vh; min-height: 520px; overflow: hidden; user-select: none; isolation: isolate; background: var(--wash); transition: background .5s ease; }
 .game-canvas { position: absolute !important; inset: 0; z-index: 0; }
 .game-canvas { cursor: none; }
-.brush-cursor { position: fixed; z-index: 5; top: 0; left: 0; display: grid; place-items: center; pointer-events: none; opacity: 0; border: 1px solid #70845a; border-radius: 50%; background: #e7efc21c; box-shadow: 0 0 0 2px #f4f1d955, 0 1px 8px #25351c25; transition: opacity .12s ease; }
-.brush-cursor::before { content: ''; position: absolute; inset: 4px; border: 1px dashed #f4f2d9c9; border-radius: 50%; }
-.brush-cursor i { width: 4px; height: 4px; border-radius: 50%; background: #f8f3d4; box-shadow: 0 0 4px #344028; }
+.brush-cursor { position: fixed; z-index: 5; top: 0; left: 0; display: grid; place-items: center; pointer-events: none; opacity: 0; border: 1px solid #70845a; border-radius: 50%; background: #e7efc21c; box-shadow: 0 0 0 2px #f4f1d955, 0 1px 8px #25351c25; transition: opacity .12s ease, width .16s ease, height .16s ease, border-color .16s ease, background .16s ease; }
+.brush-cursor::before { content: ''; position: absolute; inset: 4px; border: 1px dashed #f4f2d9c9; border-radius: 50%; transition: opacity .15s ease; }
+.brush-cursor i { width: 4px; height: 4px; border-radius: 50%; background: #f8f3d4; box-shadow: 0 0 4px #344028; transition: transform .14s ease, background .14s ease; }
+.brush-cursor.pick-mode::before { opacity: 0; }
+.brush-cursor.pick-mode { border-width: 1.5px; background: #f7f4e430; }
+.brush-cursor.pick-mode.hovered { border-color: #d9a441; background: #ffefc236; box-shadow: 0 0 0 2px #fff2c466, 0 0 12px #d9a44140; }
+.brush-cursor.pick-mode.hovered i { background: #fff0b8; transform: scale(1.25); }
+.brush-cursor.pick-mode.pulling { border-color: #c78b28; background: #ffe49c66; }
+.tether-overlay { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 4; pointer-events: none; opacity: 0; transition: opacity .08s ease; }
 .topbar { position: absolute; z-index: 2; left: 5.2%; right: 5.2%; top: 28px; height: 52px; display: flex; align-items: center; justify-content: space-between; }
 .brand { display: flex; gap: 11px; align-items: center; color: inherit; text-decoration: none; }
 .brand-mark { display: grid; place-items: center; width: 39px; height: 39px; border: 1px solid #8d9d87; border-radius: 50%; color: #52684d; font: 600 17px Georgia, Georgia, serif; letter-spacing: -2px; padding-right: 2px; }
@@ -113,3 +119,7 @@ button { color: inherit; }
 .start-button:focus-visible { outline: 3px solid #718668; outline-offset: 4px; }
 .start-button:disabled { cursor: wait; opacity: .7; }
 .start-screen p { max-width: 360px; font-size: 14px; }
+.mushroom-pill { position: absolute; z-index: 3; right: 48px; bottom: calc(14.7% + 56px); display: flex; align-items: center; gap: 8px; padding: 7px 12px; border: 1px solid #e7dec2; border-radius: 11px; background: #fbf8ec; box-shadow: 0 6px 18px #4e594512; color: #5b6652; font-size: 11px; pointer-events: none; }
+.mushroom-pill b { color: #556a49; font-variant-numeric: tabular-nums; }
+@media (max-height: 740px) { .mushroom-pill { bottom: calc(12.7% + 54px); } }
+@media (max-width: 1120px) { .mushroom-pill { right: 16px; bottom: 120px; } }

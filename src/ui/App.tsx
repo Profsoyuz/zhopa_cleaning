@@ -6,8 +6,48 @@ import { DEFAULT_MUSIC_TRACK, MUSIC_TRACKS, soundEngine, type AudioStartCue, typ
 import { DEFAULT_GREAT_SO_FAR_LAYERS, GREAT_SO_FAR_LAYERS, type GreatSoFarLayerId } from '../game/layeredMusic';
 import { естьОшибкаХранения } from '../game/cleaningStore';
 
-function КурсорКисти({ radius }: { radius: number }) {
+type PullVisual = { startX: number; startY: number; x: number; y: number; progress: number } | null;
+
+function КурсорКисти({
+  radius,
+  pickMode = false,
+  mushroomHovered = false,
+  pullVisualRef,
+}: {
+  radius: number;
+  pickMode?: boolean;
+  mushroomHovered?: boolean;
+  pullVisualRef: React.MutableRefObject<((visual: PullVisual) => void) | null>;
+}) {
   const ref = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const lineRef = useRef<SVGLineElement>(null);
+  const anchorDotRef = useRef<SVGCircleElement>(null);
+  const [pulling, setPulling] = useState(false);
+
+  useEffect(() => {
+    pullVisualRef.current = (visual) => {
+      setPulling((prev) => (prev === !!visual ? prev : !!visual));
+      const svg = svgRef.current;
+      const line = lineRef.current;
+      const dot = anchorDotRef.current;
+      if (!svg || !line || !dot) return;
+      if (!visual) {
+        svg.style.opacity = '0';
+        return;
+      }
+      svg.style.opacity = '1';
+      line.setAttribute('x1', String(visual.startX));
+      line.setAttribute('y1', String(visual.startY));
+      line.setAttribute('x2', String(visual.x));
+      line.setAttribute('y2', String(visual.y));
+      line.style.stroke = visual.progress > 0.7 ? '#d9a441' : '#7b8e6b';
+      dot.setAttribute('cx', String(visual.startX));
+      dot.setAttribute('cy', String(visual.startY));
+    };
+    return () => { pullVisualRef.current = null; };
+  }, [pullVisualRef]);
+
   useEffect(() => {
     const move = (event: PointerEvent) => {
       const element = ref.current;
@@ -19,8 +59,23 @@ function КурсорКисти({ radius }: { radius: number }) {
     window.addEventListener('pointermove', move);
     return () => window.removeEventListener('pointermove', move);
   }, []);
-  const size = Math.max(24, Math.min(82, radius * 150));
-  return <div ref={ref} className="brush-cursor" style={{ width: size, height: size }}><i /></div>;
+
+  const brushSize = Math.max(24, Math.min(82, radius * 150));
+  const size = pickMode ? (pulling ? 11 : mushroomHovered ? 22 : 16) : brushSize;
+
+  return <>
+    <svg ref={svgRef} className="tether-overlay" aria-hidden="true">
+      <line ref={lineRef} x1="0" y1="0" x2="0" y2="0" strokeDasharray="4 4" strokeWidth="1.6" strokeLinecap="round" />
+      <circle ref={anchorDotRef} cx="0" cy="0" r="3" fill="#f7e7b4" stroke="#7b8e6b" strokeWidth="1.2" />
+    </svg>
+    <div
+      ref={ref}
+      className={`brush-cursor ${pickMode ? 'pick-mode' : ''} ${mushroomHovered ? 'hovered' : ''} ${pulling ? 'pulling' : ''}`}
+      style={{ width: size, height: size }}
+    >
+      <i />
+    </div>
+  </>;
 }
 
 export default function App() {
@@ -49,6 +104,9 @@ export default function App() {
   const [progress, setProgress] = useState(0);
   const [progressMap, setProgressMap] = useState<Record<string, number>>({});
   const [loadStates, setLoadStates] = useState<Record<string, 'loading' | 'ready' | 'error'>>({});
+  const [mushroomsByModel, setMushroomsByModel] = useState<Record<string, { remaining: number; total: number }>>({});
+  const [mushroomHovered, setMushroomHovered] = useState(false);
+  const pullVisualRef = useRef<((visual: PullVisual) => void) | null>(null);
   const [retry, setRetry] = useState(0);
   const [storageError, setStorageError] = useState(естьОшибкаХранения);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -72,6 +130,15 @@ export default function App() {
   }, []);
   const onLoadState = useCallback((id: string, state: 'loading' | 'ready' | 'error') => {
     setLoadStates((prev) => prev[id] === state ? prev : { ...prev, [id]: state });
+  }, []);
+  const onMushroomsChange = useCallback((id: string, remaining: number, total: number) => {
+    setMushroomsByModel((prev) => (prev[id]?.remaining === remaining && prev[id]?.total === total ? prev : { ...prev, [id]: { remaining, total } }));
+  }, []);
+  const onMushroomHover = useCallback((hovered: boolean) => {
+    setMushroomHovered(hovered);
+  }, []);
+  const onPullVisual = useCallback((visual: PullVisual) => {
+    pullVisualRef.current?.(visual);
   }, []);
   useEffect(() => {
     const failed = () => setStorageError(true);
@@ -166,17 +233,19 @@ export default function App() {
     setTestPercentInput(String(clamped));
     setTestTarget((prev) => ({ value: clamped, seq: (prev?.seq ?? 0) + 1 }));
   };
+  const activeMushrooms = mushroomsByModel[model.id];
+  const mushroomsPending = (activeMushrooms?.remaining ?? 0) > 0;
   const complete = progress >= 100;
 
   return <main className="app-shell" style={{ '--wash': палитры[palette].фон, '--accent': палитры[palette].акцент } as React.CSSProperties}>
     <div className="game-content" aria-hidden={!started} ref={(element) => { if (element) element.inert = !started; }}>
-    <ModelScene {...settings} onProgress={onProgress} onModelProgress={onModelProgress} onLoadState={onLoadState} retry={retry} startCue={startCue} />
+    <ModelScene {...settings} onProgress={onProgress} onModelProgress={onModelProgress} onLoadState={onLoadState} onMushroomsChange={onMushroomsChange} onMushroomHover={onMushroomHover} onPullVisual={onPullVisual} retry={retry} startCue={startCue} />
     <div className="game-notices" aria-live="polite">
       {(loadStates[model.id] ?? 'loading') === 'loading' && <p>Загружаем предмет…</p>}
       {loadStates[model.id] === 'error' && <p role="alert">Не удалось загрузить предмет. Проверьте соединение. <button onClick={() => { setLoadStates({}); setRetry((v) => v + 1); }}>Попробовать снова</button></p>}
       {storageError && <p role="alert">Не удалось сохранить прогресс в браузере. До закрытия страницы он останется в памяти.</p>}
     </div>
-    <КурсорКисти radius={radius} />
+    <КурсорКисти radius={radius} pickMode={mushroomsPending} mushroomHovered={mushroomHovered} pullVisualRef={pullVisualRef} />
     <header className="topbar">
       <div className="chapter-tag"><span className="tiny-leaf">✳</span> ПОЛЕВЫЕ НАХОДКИ <i>·</i> 01</div>
     </header>
@@ -249,7 +318,13 @@ export default function App() {
       </div>}
     </aside>
 
-    <div className="gesture-hint"><span className="mouse-glyph">⌖</span><span><b>ПРАВАЯ КНОПКА</b> вращать <i>·</i> <b>ЛЕВАЯ</b> оттирать</span></div>
+    <div className="gesture-hint"><span className="mouse-glyph">⌖</span><span><b>ПРАВАЯ КНОПКА</b> вращать <i>·</i> <b>ЛЕВАЯ</b> {mushroomsPending ? 'тянуть грибки' : 'оттирать'}</span></div>
+
+    {mushroomsPending && activeMushrooms && (
+      <div className="mushroom-pill" role="status" aria-live="polite">
+        Грибочки <b>{activeMushrooms.total - activeMushrooms.remaining} / {activeMushrooms.total}</b>
+      </div>
+    )}
 
     <section className={`care-card ${complete ? 'finished' : ''}`} aria-label="Прогресс очистки" aria-live="polite">
       <div className="progress-track" role="progressbar" aria-label="Очистка предмета" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress)}><div className="progress-fill" style={{ width: `${Math.min(100, progress)}%` }} /></div>

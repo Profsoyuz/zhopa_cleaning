@@ -96,6 +96,28 @@ export function восстановитьМаску(id: string, version: number, 
   return true;
 }
 
+const MUSHROOM_RECORD_INDEX = -1;
+
+export function сохранитьГрибыМодели(id: string, version: number, removedIds: Iterable<string>) {
+  const bytes = new TextEncoder().encode(JSON.stringify([...removedIds]));
+  const saved: СохранённаяМаска = { id, meshIndex: MUSHROOM_RECORD_INDEX, version, width: 1, height: bytes.length, pixels: bytes };
+  let masks = маскиПоМоделям.get(id);
+  if (!masks) { masks = new Map(); маскиПоМоделям.set(id, masks); }
+  masks.set(MUSHROOM_RECORD_INDEX, saved);
+  enqueue((store) => { store.put(saved); });
+}
+
+export function восстановитьГрибыМодели(id: string, version: number): Set<string> {
+  const saved = маскиПоМоделям.get(id)?.get(MUSHROOM_RECORD_INDEX);
+  if (!saved || (saved.version ?? 1) !== version || !saved.pixels.length) return new Set();
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(saved.pixels));
+    return Array.isArray(parsed) ? new Set(parsed.filter((item): item is string => typeof item === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
 export function сброситьМаскиМодели(id: string) {
   const masks = маскиПоМоделям.get(id);
   маскиПоМоделям.delete(id);
