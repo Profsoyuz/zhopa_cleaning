@@ -15,14 +15,14 @@ export const CAMERA_MUSHROOM_SPOTS: readonly MushroomSpot[] = [
   { id: 'top-body-tiny', rayOrigin: [-0.26, 2, -0.66], rayDir: [0, -1, 0], scale: 0.34, spin: 2.35, tilt: 0.38 },
   { id: 'top-rear', rayOrigin: [-0.68, 2, -0.60], rayDir: [0, -1, 0], scale: 0.44, spin: 1.9, tilt: 0.22 },
   { id: 'lens-top', rayOrigin: [0.52, 2, 0.08], rayDir: [0, -1, 0], scale: 0.46, spin: 3.4, tilt: 0.26 },
-  { id: 'roof-ridge', rayOrigin: [-0.28, 0.02, -2], rayDir: [0, 0, 1], scale: 0.50, spin: 0.85, tilt: 0.22 },
+  { id: 'roof-ridge', rayOrigin: [-0.28, 0.06, -2], rayDir: [0, 0, 1], scale: 0.50, spin: 0.85, tilt: 0.22 },
   { id: 'upper-ridge-front', rayOrigin: [-0.75, 2, 0.15], rayDir: [0, -1, 0], scale: 0.42, spin: 3.1, tilt: 0.24 },
   { id: 'handle-main', rayOrigin: [-0.44, 2, 0.68], rayDir: [0, -1, 0], scale: 0.42, spin: 4.5, tilt: 0.24 },
-  { id: 'other-side-big', rayOrigin: [-0.12, -2, -0.52], rayDir: [0, 1, 0], scale: 0.52, spin: 2.6, tilt: 0.18 },
-  { id: 'other-side-tiny', rayOrigin: [-0.26, -2, -0.60], rayDir: [0, 1, 0], scale: 0.30, spin: 4.9, tilt: 0.36 },
+  { id: 'handle-outer', rayOrigin: [0.95, 2, 0.06], rayDir: [0, -1, 0], scale: 0.46, spin: 2.6, tilt: 0.18 },
+  { id: 'switch-gap', rayOrigin: [-0.36, 2, -0.10], rayDir: [0, -1, 0], scale: 0.30, spin: 4.9, tilt: 0.32 },
   { id: 'lens-glass', rayOrigin: [-0.31, 0.06, 2.5], rayDir: [0, 0, -1], scale: 0.20, spin: 1.2, tilt: 0.22 },
-  { id: 'barrel-side-right', rayOrigin: [-2.5, -0.02, -0.58], rayDir: [1, 0, 0], scale: 0.42, spin: 5.4, tilt: 0.20 },
-  { id: 'barrel-side-left', rayOrigin: [-0.95, -2, -0.72], rayDir: [0, 1, 0], scale: 0.36, spin: 0.7, tilt: 0.28 },
+  { id: 'barrel-side-right', rayOrigin: [-2.5, 0.08, -0.58], rayDir: [1, 0, 0], scale: 0.42, spin: 5.4, tilt: 0.24 },
+  { id: 'barrel-rim-left', rayOrigin: [-0.85, 1.2, 0.92], rayDir: [0.35, -1, 0], scale: 0.36, spin: 0.7, tilt: 0.26 },
 ];
 
 export const MUSHROOM_PULL_THRESHOLD_PX = 34;
@@ -83,7 +83,7 @@ export function найтиТочкуНаПоверхности(
   root: THREE.Object3D,
   rayOrigin: readonly [number, number, number],
   rayDir: readonly [number, number, number],
-): { point: THREE.Vector3; normal: THREE.Vector3 } | null {
+): { point: THREE.Vector3; normal: THREE.Vector3; hit: THREE.Intersection } | null {
   root.updateMatrixWorld(true);
   originVec.set(rayOrigin[0], rayOrigin[1], rayOrigin[2]);
   dirVec.set(rayDir[0], rayDir[1], rayDir[2]).normalize();
@@ -93,5 +93,5 @@ export function найтиТочкуНаПоверхности(
   if (!hit || !hit.face) return null;
   const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize();
   if (normal.dot(dirVec) > 0) normal.negate();
-  return { point: hit.point.clone(), normal };
+  return { point: hit.point.clone(), normal, hit };
 }

@@ -47,6 +47,7 @@ test('mushroom pull math stretches smoothly, pops at threshold, and springs back
 test('surface raycaster hits target mesh with outward normal and mushroom spots are unique', () => {
   assert.equal(CAMERA_MUSHROOM_SPOTS.length, 12);
   assert.equal(new Set(CAMERA_MUSHROOM_SPOTS.map((s) => s.id)).size, 12);
+  assert.ok(CAMERA_MUSHROOM_SPOTS.every((s) => s.rayDir[1] <= 0));
 
   const box = new THREE.Mesh(new THREE.BoxGeometry(2, 1, 1), new THREE.MeshBasicMaterial());
   const hit = найтиТочкуНаПоверхности(box, [0, 3, 0], [0, -1, 0]);

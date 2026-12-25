@@ -641,6 +641,47 @@ class SoundEngine {
       });
     }
   }
+
+  /** Soft papery-damp rustle when a wet swamp leaf unpeels during cleaning. */
+  playLeafPeel() {
+    if (!this.enabled) return;
+    this.unlockAndPreload();
+    const ctx = this.ctx;
+    const out = this.outputNode;
+    if (!ctx || !out) return;
+
+    const length = Math.max(1, Math.floor(ctx.sampleRate * 0.14));
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < length; i++) {
+      const white = Math.random() * 2 - 1;
+      last = (last + 0.09 * white) / 1.09;
+      data[i] = (white * 0.55 + last * 1.4) * Math.sin((i / length) * Math.PI);
+    }
+
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    const startFreq = 1650 + Math.random() * 450;
+    filter.frequency.setValueAtTime(startFreq, now);
+    filter.frequency.exponentialRampToValueAtTime(750, now + 0.13);
+    filter.Q.value = 1.4;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.18, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.135);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(out);
+    src.start(now);
+    src.stop(now + 0.14);
+  }
 }
 
 export const soundEngine = new SoundEngine();

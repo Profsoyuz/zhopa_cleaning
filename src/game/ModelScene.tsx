@@ -10,7 +10,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { палитры, models, ПОРОГ_ЗАВЕРШЕНИЯ, type ModelConfig, type Палитра } from './models';
 import { наложитьГрязь, обновитьГрязь, обновитьМатрицуОбъекта, установитьЗавершение, type Грязь } from './dirtShader';
-import { восстановитьГрибыМодели, восстановитьМаску, сохранитьГрибыМодели, сохранитьМаскуМодели, сброситьМаскиМодели, загрузитьМаски } from './cleaningStore';
+import { восстановитьГрибыМодели, восстановитьЛистьяМодели, восстановитьМаску, сохранитьГрибыМодели, сохранитьЛистьяМодели, сохранитьМаскуМодели, сброситьМаскиМодели, загрузитьМаски } from './cleaningStore';
 import { оценитьЧистотуМаски, рассчитатьПрогрессОчистки } from './cleaningProgress';
 import {
   CAMERA_MUSHROOM_SPOTS,
@@ -19,6 +19,12 @@ import {
   обновитьПружинуГриба,
   порогОтрываГриба,
 } from './mushrooms';
+import {
+  CAMERA_LEAF_SPOTS,
+  LEAF_FLY_DURATION,
+  проверитьОчисткуПодЛистом,
+  шагПолётаЛиста,
+} from './leaves';
 import { soundEngine, type AudioStartCue } from './soundEngine';
 import { createStrokeCheckpoint } from './strokeCheckpoint';
 import { shouldApplyDab } from './brushDab';
@@ -78,6 +84,23 @@ type MushroomItem = {
   bendAxisLocal: THREE.Vector3;
   phase: number;
 };
+type LeafItem = {
+  id: string;
+  pivot: THREE.Group;
+  leafHolder: THREE.Group;
+  meshObject: THREE.Object3D;
+  cleanUv: THREE.Vector2;
+  localNormal: THREE.Vector3;
+  basePos: THREE.Vector3;
+  baseQuat: THREE.Quaternion;
+  baseScale: number;
+  baseSpin: number;
+  removed: boolean;
+  flying: boolean;
+  flyVel: THREE.Vector3;
+  flyRotVel: THREE.Vector3;
+  flyLife: number;
+};
 type LoadedEntry = {
   id: string;
   wrapper: THREE.Group;
@@ -85,6 +108,7 @@ type LoadedEntry = {
   probes: Пробник[];
   materials: THREE.Material[];
   mushrooms: MushroomItem[];
+  leaves: LeafItem[];
   cleanedCount: number;
   modelScale: number;
   completionThreshold: number;
@@ -509,6 +533,7 @@ function подготовитьКорневойОбъект(config: ModelConfig,
   const cleanedCount = probes.reduce((sum, probe) => sum + probe.cleanliness, 0);
 
   const mushrooms: MushroomItem[] = [];
+  const leaves: LeafItem[] = [];
   return {
     id: config.id,
     wrapper,
@@ -516,6 +541,7 @@ function подготовитьКорневойОбъект(config: ModelConfig,
     probes,
     materials,
     mushrooms,
+    leaves,
     cleanedCount,
     modelScale: config.scale,
     completionThreshold: config.completionThreshold ?? ПОРОГ_ЗАВЕРШЕНИЯ,
@@ -532,34 +558,38 @@ function подготовитьКорневойОбъект(config: ModelConfig,
 const MUSHROOM_TINT = '#c8d0ba';
 const MUSHROOM_REST_EMISSIVE = new THREE.Color('#b9c9a2');
 const MUSHROOM_ACTIVE_EMISSIVE = new THREE.Color('#f5ce97');
+const LEAF_TINT = '#a6ba88';
+const LEAF_EMISSIVE = new THREE.Color('#1d2e1b');
 
-function загрузитьПрефабГриба(): Promise<THREE.Object3D | null> {
+function загрузитьДетальКамеры(
+  mtlFile: string,
+  objFile: string,
+  tint: string,
+  emissive: THREE.Color,
+  emissiveIntensity: number,
+  onMesh?: (child: THREE.Mesh) => void,
+  onMaterial?: (mat: THREE.MeshPhongMaterial) => void,
+): Promise<THREE.Object3D | null> {
   return new Promise((resolve) => {
     const basePath = `${import.meta.env.BASE_URL}models/camera/`;
     const mtlLoader = new MTLLoader();
     mtlLoader.setPath(basePath);
-    mtlLoader.load('mushroom.mtl', (materials) => {
+    mtlLoader.load(mtlFile, (materials) => {
       materials.preload();
       Object.values(materials.materials).forEach((material) => {
         const textured = material as THREE.MeshPhongMaterial;
         if (textured.map) textured.map.colorSpace = THREE.SRGBColorSpace;
-        textured.color?.set(MUSHROOM_TINT);
-        textured.emissive = MUSHROOM_REST_EMISSIVE.clone();
-        textured.emissiveIntensity = 0.08;
+        textured.color?.set(tint);
+        textured.emissive = emissive.clone();
+        textured.emissiveIntensity = emissiveIntensity;
         textured.side = THREE.DoubleSide;
+        onMaterial?.(textured);
       });
       const obj = new OBJLoader();
       obj.setMaterials(materials);
-      obj.load(`${basePath}mushroom.obj`, (root) => {
+      obj.load(`${basePath}${objFile}`, (root) => {
         root.traverse((child) => {
-          if (!(child instanceof THREE.Mesh)) return;
-          if (child.geometry.index) child.geometry = child.geometry.toNonIndexed();
-          развернутьГраниНаружу(child.geometry);
-          const pos = child.geometry.getAttribute('position');
-          if (pos) {
-            const bounds = new THREE.Box3().setFromBufferAttribute(pos as THREE.BufferAttribute);
-            child.geometry.translate(0, -bounds.min.y, 0);
-          }
+          if (child instanceof THREE.Mesh) onMesh?.(child);
         });
         resolve(root);
       }, undefined, () => resolve(null));
@@ -567,30 +597,68 @@ function загрузитьПрефабГриба(): Promise<THREE.Object3D | nu
   });
 }
 
-function применитьШейдерКорняГриба(material: THREE.MeshPhongMaterial) {
+function загрузитьПрефабГриба(): Promise<THREE.Object3D | null> {
+  return загрузитьДетальКамеры('mushroom.mtl', 'mushroom.obj', MUSHROOM_TINT, MUSHROOM_REST_EMISSIVE, 0.08, (child) => {
+    if (child.geometry.index) child.geometry = child.geometry.toNonIndexed();
+    развернутьГраниНаружу(child.geometry);
+    const pos = child.geometry.getAttribute('position');
+    if (pos) {
+      const bounds = new THREE.Box3().setFromBufferAttribute(pos as THREE.BufferAttribute);
+      child.geometry.translate(0, -bounds.min.y, 0);
+    }
+  });
+}
+
+function загрузитьПрефабЛиста(): Promise<THREE.Object3D | null> {
+  return загрузитьДетальКамеры('leaf.mtl', 'leaf.obj', LEAF_TINT, LEAF_EMISSIVE, 0.03, undefined, (mat) => {
+    mat.shininess = 28;
+    mat.polygonOffset = true;
+    mat.polygonOffsetFactor = -2;
+    mat.polygonOffsetUnits = -2;
+    применитьШейдерКонтактаЛиста(mat);
+  });
+}
+
+function применитьШейдерКонтакта(
+  material: THREE.MeshPhongMaterial,
+  cacheKey: string,
+  fadeMaxY: number,
+  darkRgb: string,
+  emissiveFade = false,
+) {
   material.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader.replace(
       '#include <common>',
-      '#include <common>\nvarying float vMushroomY;',
+      '#include <common>\nvarying float vContactY;',
     );
     shader.vertexShader = shader.vertexShader.replace(
       '#include <begin_vertex>',
-      '#include <begin_vertex>\nvMushroomY = position.y;',
+      '#include <begin_vertex>\nvContactY = position.y;',
     );
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <common>',
-      '#include <common>\nvarying float vMushroomY;',
+      '#include <common>\nvarying float vContactY;',
     );
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <color_fragment>',
-      '#include <color_fragment>\nfloat stemRoot = smoothstep(0.0, 0.16, vMushroomY);\ndiffuseColor.rgb = mix(vec3(0.14, 0.24, 0.17), diffuseColor.rgb, stemRoot);',
+      `#include <color_fragment>\nfloat contactMix = smoothstep(0.0, ${fadeMaxY.toFixed(3)}, vContactY);\ndiffuseColor.rgb = mix(${darkRgb}, diffuseColor.rgb, contactMix);`,
     );
-    shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <emissivemap_fragment>',
-      '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= smoothstep(0.03, 0.22, vMushroomY);',
-    );
+    if (emissiveFade) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= smoothstep(0.03, 0.22, vContactY);',
+      );
+    }
   };
-  material.customProgramCacheKey = () => 'mushroom-swamp-root-v1';
+  material.customProgramCacheKey = () => cacheKey;
+}
+
+function применитьШейдерКорняГриба(material: THREE.MeshPhongMaterial) {
+  применитьШейдерКонтакта(material, 'mushroom-swamp-root-v1', 0.16, 'vec3(0.14, 0.24, 0.17)', true);
+}
+
+function применитьШейдерКонтактаЛиста(material: THREE.MeshPhongMaterial) {
+  применитьШейдерКонтакта(material, 'leaf-swamp-contact-v1', 0.022, 'vec3(0.15, 0.28, 0.18)', false);
 }
 
 function прикрепитьГрибыКамеры(entry: LoadedEntry, prefab: THREE.Object3D) {
@@ -666,6 +734,94 @@ function прикрепитьГрибыКамеры(entry: LoadedEntry, prefab: 
   });
 }
 
+function прикрепитьЛистьяКамеры(entry: LoadedEntry, prefab: THREE.Object3D) {
+  const up = new THREE.Vector3(0, 1, 0);
+  const removedSaved = восстановитьЛистьяМодели(entry.id, 1);
+
+  CAMERA_LEAF_SPOTS.forEach((spot) => {
+    const hit = найтиТочкуНаПоверхности(entry.root, spot.rayOrigin, spot.rayDir);
+    const cleanUv = hit ? получитьUVОчистки(hit.hit) : null;
+    if (!hit || !cleanUv) return;
+
+    const pivot = new THREE.Group();
+    pivot.position.copy(hit.point).addScaledVector(hit.normal, 0.003);
+    pivot.quaternion.setFromUnitVectors(up, hit.normal);
+
+    const leafHolder = new THREE.Group();
+    leafHolder.rotation.y = spot.spin;
+    leafHolder.scale.setScalar(spot.scale);
+
+    const clone = prefab.clone(true);
+    clone.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      child.castShadow = true;
+      child.receiveShadow = true;
+    });
+
+    leafHolder.add(clone);
+    pivot.add(leafHolder);
+    entry.wrapper.add(pivot);
+
+    const removed = removedSaved.has(spot.id);
+    pivot.visible = !removed;
+    entry.leaves.push({
+      id: spot.id,
+      pivot,
+      leafHolder,
+      meshObject: hit.hit.object,
+      cleanUv,
+      localNormal: hit.normal.clone(),
+      basePos: pivot.position.clone(),
+      baseQuat: pivot.quaternion.clone(),
+      baseScale: spot.scale,
+      baseSpin: spot.spin,
+      removed,
+      flying: false,
+      flyVel: new THREE.Vector3(),
+      flyRotVel: new THREE.Vector3(),
+      flyLife: 0,
+    });
+  });
+}
+
+function отцепитьЛист(entry: LoadedEntry, leaf: LeafItem, silent = false) {
+  if (leaf.removed) return;
+  leaf.removed = true;
+  leaf.flying = true;
+  leaf.flyLife = LEAF_FLY_DURATION;
+  leaf.flyVel
+    .copy(leaf.localNormal)
+    .multiplyScalar(0.9)
+    .add(new THREE.Vector3((Math.random() - 0.5) * 0.75, 0.35 + Math.random() * 0.25, (Math.random() - 0.5) * 0.75));
+  leaf.flyRotVel.set((Math.random() - 0.5) * 8.5, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 8.5);
+  сохранитьЛистьяМодели(
+    entry.id,
+    1,
+    entry.leaves.filter((item) => item.removed).map((item) => item.id),
+  );
+  if (!silent) soundEngine.playLeafPeel();
+}
+
+function проверитьЛистьяНаМодели(entry: LoadedEntry, targetMesh?: THREE.Object3D): boolean {
+  let peeled = false;
+  for (const leaf of entry.leaves) {
+    if (leaf.removed || (targetMesh && leaf.meshObject !== targetMesh)) continue;
+    const canvas = leaf.meshObject.userData.cleanCanvas as HTMLCanvasElement | undefined;
+    const context = leaf.meshObject.userData.cleanContext as CanvasRenderingContext2D | undefined;
+    if (!canvas || !context) continue;
+    const readAlpha = (u: number, v: number) => {
+      const px = Math.max(0, Math.min(canvas.width - 1, Math.floor(u * canvas.width)));
+      const py = Math.max(0, Math.min(canvas.height - 1, Math.floor((1 - v) * canvas.height)));
+      return context.getImageData(px, py, 1, 1).data[0];
+    };
+    if (проверитьОчисткуПодЛистом(readAlpha, leaf.cleanUv.x, leaf.cleanUv.y)) {
+      отцепитьЛист(entry, leaf);
+      peeled = true;
+    }
+  }
+  return peeled;
+}
+
 function загрузитьМодельАсинхронно(config: ModelConfig, signal: { cancelled: boolean }): Promise<LoadedEntry | null> {
   return new Promise((resolve, reject) => {
     const путь = config.url.slice(0, config.url.lastIndexOf('/') + 1);
@@ -674,11 +830,10 @@ function загрузитьМодельАсинхронно(config: ModelConfig,
       try {
         const entry = подготовитьКорневойОбъект(config, root);
         if (config.id === 'camera') {
-          void загрузитьПрефабГриба().then((prefab) => {
+          void Promise.all([загрузитьПрефабГриба(), загрузитьПрефабЛиста()]).then(([mushroomPrefab, leafPrefab]) => {
             if (signal.cancelled) { очиститьОбъект(entry.wrapper); resolve(null); return; }
-            if (prefab) {
-              прикрепитьГрибыКамеры(entry, prefab);
-            }
+            if (mushroomPrefab) прикрепитьГрибыКамеры(entry, mushroomPrefab);
+            if (leafPrefab) прикрепитьЛистьяКамеры(entry, leafPrefab);
             resolve(entry);
           });
           return;
@@ -945,6 +1100,11 @@ function СценаМоделей({ настройки, onProgress, emitter, lin
     const activeEntry = entriesRef.current.get(настройки.модель.id);
     if (!activeEntry) return;
     установитьЗавершение(activeEntry.materials, настройки.завершено);
+    if (настройки.завершено) {
+      activeEntry.leaves.forEach((leaf) => {
+        if (!leaf.removed) отцепитьЛист(activeEntry, leaf, true);
+      });
+    }
     if (настройки.завершено && !completedModels.current.has(настройки.модель.id)) {
       completedModels.current.add(настройки.модель.id);
       soundEngine.playFinish(настройки.модель.id);
@@ -980,6 +1140,16 @@ function СценаМоделей({ настройки, onProgress, emitter, lin
           });
           latest.current.onMushroomsChange(entry.id, entry.mushrooms.length, entry.mushrooms.length);
         }
+        entry.leaves.forEach((leaf) => {
+          leaf.removed = false;
+          leaf.flying = false;
+          leaf.flyLife = 0;
+          leaf.pivot.position.copy(leaf.basePos);
+          leaf.pivot.quaternion.copy(leaf.baseQuat);
+          leaf.leafHolder.rotation.set(0, leaf.baseSpin, 0);
+          leaf.leafHolder.scale.setScalar(leaf.baseScale);
+          leaf.pivot.visible = true;
+        });
         установитьЗавершение(entry.materials, false);
         обновитьГрязь(entry.materials, настройки.грязь, настройки.стилизация);
       }
@@ -1136,6 +1306,25 @@ function СценаМоделей({ настройки, onProgress, emitter, lin
           });
         }
       }
+      for (const leaf of entry.leaves) {
+        if (!leaf.flying) continue;
+        const step = шагПолётаЛиста(
+          leaf.pivot.position,
+          leaf.flyVel,
+          leaf.leafHolder.rotation,
+          leaf.flyRotVel,
+          leaf.flyLife,
+          delta,
+        );
+        leaf.flyLife = step.life;
+        leaf.leafHolder.scale.setScalar(leaf.baseScale * step.scaleFactor);
+        if (step.done) {
+          leaf.flying = false;
+          leaf.pivot.visible = false;
+        } else {
+          needsMore = true;
+        }
+      }
       const desiredMix = !isActive && hoveredId === entry.id ? 1 : 0;
       if (reduce) {
         entry.hoverMix = desiredMix;
@@ -1277,6 +1466,7 @@ function СценаМоделей({ настройки, onProgress, emitter, lin
       }
       lastMesh.current = hit.object;
       (hit.object.userData.cleanMask as THREE.Texture).needsUpdate = true;
+      проверитьЛистьяНаМодели(entry, hit.object);
       invalidate();
       if (now - lastProgressUpdate > 120) syncProbeProgress();
     };

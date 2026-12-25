@@ -97,18 +97,19 @@ export function восстановитьМаску(id: string, version: number, 
 }
 
 const MUSHROOM_RECORD_INDEX = -1;
+const LEAF_RECORD_INDEX = -2;
 
-export function сохранитьГрибыМодели(id: string, version: number, removedIds: Iterable<string>) {
+function saveIdRecord(id: string, recordIndex: number, version: number, removedIds: Iterable<string>) {
   const bytes = new TextEncoder().encode(JSON.stringify([...removedIds]));
-  const saved: СохранённаяМаска = { id, meshIndex: MUSHROOM_RECORD_INDEX, version, width: 1, height: bytes.length, pixels: bytes };
+  const saved: СохранённаяМаска = { id, meshIndex: recordIndex, version, width: 1, height: bytes.length, pixels: bytes };
   let masks = маскиПоМоделям.get(id);
   if (!masks) { masks = new Map(); маскиПоМоделям.set(id, masks); }
-  masks.set(MUSHROOM_RECORD_INDEX, saved);
+  masks.set(recordIndex, saved);
   enqueue((store) => { store.put(saved); });
 }
 
-export function восстановитьГрибыМодели(id: string, version: number): Set<string> {
-  const saved = маскиПоМоделям.get(id)?.get(MUSHROOM_RECORD_INDEX);
+function restoreIdRecord(id: string, recordIndex: number, version: number): Set<string> {
+  const saved = маскиПоМоделям.get(id)?.get(recordIndex);
   if (!saved || (saved.version ?? 1) !== version || !saved.pixels.length) return new Set();
   try {
     const parsed = JSON.parse(new TextDecoder().decode(saved.pixels));
@@ -116,6 +117,22 @@ export function восстановитьГрибыМодели(id: string, versi
   } catch {
     return new Set();
   }
+}
+
+export function сохранитьГрибыМодели(id: string, version: number, removedIds: Iterable<string>) {
+  saveIdRecord(id, MUSHROOM_RECORD_INDEX, version, removedIds);
+}
+
+export function восстановитьГрибыМодели(id: string, version: number): Set<string> {
+  return restoreIdRecord(id, MUSHROOM_RECORD_INDEX, version);
+}
+
+export function сохранитьЛистьяМодели(id: string, version: number, removedIds: Iterable<string>) {
+  saveIdRecord(id, LEAF_RECORD_INDEX, version, removedIds);
+}
+
+export function восстановитьЛистьяМодели(id: string, version: number): Set<string> {
+  return restoreIdRecord(id, LEAF_RECORD_INDEX, version);
 }
 
 export function сброситьМаскиМодели(id: string) {
