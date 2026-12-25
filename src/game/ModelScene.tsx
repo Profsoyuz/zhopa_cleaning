@@ -21,7 +21,8 @@ import {
 } from './mushrooms';
 import {
   CAMERA_LEAF_SPOTS,
-  LEAF_FLY_DURATION,
+  LEAF_FADE_DURATION,
+  обновитьПружинуЛиста,
   проверитьОчисткуПодЛистом,
   шагПолётаЛиста,
 } from './leaves';
@@ -67,8 +68,8 @@ type Props = Настройки & {
   startCue: AudioStartCue | null;
 };
 type Пробник = { point: THREE.Vector3; normal: THREE.Vector3; uv: THREE.Vector2; meshIndex: number; cleanliness: number };
-type Излучатель = { current: ((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь) => void) | null };
-type ВспышкаЛинийИзлучатель = { current: ((point: THREE.Vector3, normal: THREE.Vector3) => void) | null };
+type Излучатель = { current: ((point: THREE.Vector3, normal: THREE.Vector3, dirt: Грязь, count?: number) => void) | null };
+type ВспышкаЛинийИзлучатель = { current: ((point: THREE.Vector3, normal: THREE.Vector3, count?: number) => void) | null };
 type MushroomItem = {
   id: string;
   pivot: THREE.Group;
@@ -89,17 +90,27 @@ type LeafItem = {
   pivot: THREE.Group;
   leafHolder: THREE.Group;
   meshObject: THREE.Object3D;
+  materials: THREE.MeshPhongMaterial[];
   cleanUv: THREE.Vector2;
   localNormal: THREE.Vector3;
   basePos: THREE.Vector3;
   baseQuat: THREE.Quaternion;
   baseScale: number;
   baseSpin: number;
+  detached: boolean;
   removed: boolean;
   flying: boolean;
   flyVel: THREE.Vector3;
   flyRotVel: THREE.Vector3;
-  flyLife: number;
+  flyElapsed: number;
+  fadeLeft: number;
+  clearedBody: boolean;
+  onSurface: boolean;
+  flutter: number;
+  flutterVel: number;
+  flutterDir: THREE.Vector2;
+  peelAccum: number;
+  phase: number;
 };
 type LoadedEntry = {
   id: string;
@@ -272,12 +283,11 @@ function ВспышкаЛинийГриба({ emitter }: { emitter: Вспышк
     const t1 = new THREE.Vector3();
     const t2 = new THREE.Vector3();
 
-    emitter.current = (point, normal) => {
+    emitter.current = (point, normal, count = 12) => {
       const n = normal.clone().normalize();
       const ref = Math.abs(n.dot(up)) > 0.9 ? alt : up;
       t1.crossVectors(ref, n).normalize();
       t2.crossVectors(n, t1).normalize();
-      const count = 12;
       for (let j = 0; j < count; j++) {
         const index = cursor.current++ % maxLines;
         const item = lines[index];
@@ -367,8 +377,8 @@ function ЧастицыГрязи({ emitter }: { emitter: Излучатель }
   }, []);
 
   useEffect(() => {
-    emitter.current = (point, normal, dirt) => {
-      for (let j = 0; j < 4; j++) {
+    emitter.current = (point, normal, dirt, count = 4) => {
+      for (let j = 0; j < count; j++) {
         const index = cursor.current++ % capacity;
         const particle = particles[index];
         const offset = index * 3;
@@ -738,7 +748,7 @@ function прикрепитьЛистьяКамеры(entry: LoadedEntry, prefab
   const up = new THREE.Vector3(0, 1, 0);
   const removedSaved = восстановитьЛистьяМодели(entry.id, 1);
 
-  CAMERA_LEAF_SPOTS.forEach((spot) => {
+  CAMERA_LEAF_SPOTS.forEach((spot, index) => {
     const hit = найтиТочкуНаПоверхности(entry.root, spot.rayOrigin, spot.rayDir);
     const cleanUv = hit ? получитьUVОчистки(hit.hit) : null;
     if (!hit || !cleanUv) return;
@@ -748,14 +758,31 @@ function прикрепитьЛистьяКамеры(entry: LoadedEntry, prefab
     pivot.quaternion.setFromUnitVectors(up, hit.normal);
 
     const leafHolder = new THREE.Group();
+    leafHolder.rotation.order = 'YXZ';
     leafHolder.rotation.y = spot.spin;
     leafHolder.scale.setScalar(spot.scale);
 
     const clone = prefab.clone(true);
+    const leafMaterials: THREE.MeshPhongMaterial[] = [];
     clone.traverse((child) => {
       if (!(child instanceof THREE.Mesh)) return;
       child.castShadow = true;
       child.receiveShadow = true;
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      const cloned = mats.map((m) => {
+        const copy = m.clone() as THREE.MeshPhongMaterial;
+        copy.transparent = true;
+        copy.opacity = 1;
+        copy.depthWrite = true;
+        copy.shininess = 28;
+        copy.polygonOffset = true;
+        copy.polygonOffsetFactor = -2;
+        copy.polygonOffsetUnits = -2;
+        применитьШейдерКонтактаЛиста(copy);
+        leafMaterials.push(copy);
+        return copy;
+      });
+      child.material = Array.isArray(child.material) ? cloned : cloned[0];
     });
 
     leafHolder.add(clone);
@@ -769,43 +796,130 @@ function прикрепитьЛистьяКамеры(entry: LoadedEntry, prefab
       pivot,
       leafHolder,
       meshObject: hit.hit.object,
+      materials: leafMaterials,
       cleanUv,
       localNormal: hit.normal.clone(),
       basePos: pivot.position.clone(),
       baseQuat: pivot.quaternion.clone(),
       baseScale: spot.scale,
       baseSpin: spot.spin,
+      detached: removed,
       removed,
       flying: false,
       flyVel: new THREE.Vector3(),
       flyRotVel: new THREE.Vector3(),
-      flyLife: 0,
+      flyElapsed: 0,
+      fadeLeft: LEAF_FADE_DURATION,
+      clearedBody: false,
+      onSurface: true,
+      flutter: 0,
+      flutterVel: 0,
+      flutterDir: new THREE.Vector2(Math.cos(spot.spin), Math.sin(spot.spin)),
+      peelAccum: 0,
+      phase: index * 1.7,
     });
   });
 }
 
-function отцепитьЛист(entry: LoadedEntry, leaf: LeafItem, silent = false) {
-  if (leaf.removed) return;
-  leaf.removed = true;
+function отцепитьЛист(
+  entry: LoadedEntry,
+  leaf: LeafItem,
+  silent = false,
+  pushDirLocal?: THREE.Vector3,
+  emitLines?: ВспышкаЛинийИзлучатель['current'],
+  forceFallOff = false,
+) {
+  if (leaf.detached && !forceFallOff) return;
+  leaf.detached = true;
   leaf.flying = true;
-  leaf.flyLife = LEAF_FLY_DURATION;
-  leaf.flyVel
-    .copy(leaf.localNormal)
-    .multiplyScalar(0.9)
-    .add(new THREE.Vector3((Math.random() - 0.5) * 0.75, 0.35 + Math.random() * 0.25, (Math.random() - 0.5) * 0.75));
-  leaf.flyRotVel.set((Math.random() - 0.5) * 8.5, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 8.5);
-  сохранитьЛистьяМодели(
-    entry.id,
-    1,
-    entry.leaves.filter((item) => item.removed).map((item) => item.id),
-  );
-  if (!silent) soundEngine.playLeafPeel();
+  leaf.flyElapsed = 0;
+  leaf.fadeLeft = LEAF_FADE_DURATION;
+  leaf.flutter = 0;
+  leaf.flutterVel = 0;
+  leaf.onSurface = false;
+  if (forceFallOff) {
+    leaf.removed = true;
+    leaf.clearedBody = true;
+    leaf.flyVel.copy(leaf.localNormal).multiplyScalar(0.7).add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.35, (Math.random() - 0.5) * 0.4));
+    сохранитьЛистьяМодели(
+      entry.id,
+      1,
+      entry.leaves.filter((item) => item.removed).map((item) => item.id),
+    );
+  } else {
+    leaf.clearedBody = false;
+    leaf.flyVel.copy(leaf.localNormal).multiplyScalar(0.18).add(new THREE.Vector3(0, 0.08, 0));
+    if (pushDirLocal && Math.hypot(pushDirLocal.x, pushDirLocal.z) > 1e-4) {
+      const norm = Math.hypot(pushDirLocal.x, pushDirLocal.z);
+      leaf.flyVel.x += (pushDirLocal.x / norm) * 0.48;
+      leaf.flyVel.z += (pushDirLocal.z / norm) * 0.48;
+    }
+  }
+  leaf.flyRotVel.set((Math.random() - 0.5) * 1.8, (Math.random() - 0.5) * 2.2, (Math.random() - 0.5) * 1.8);
+  if (!silent) {
+    soundEngine.playLeafPeel();
+    if (emitLines) {
+      const worldPt = new THREE.Vector3();
+      leaf.pivot.getWorldPosition(worldPt);
+      const worldNorm = leaf.localNormal.clone().transformDirection(entry.wrapper.matrixWorld).normalize();
+      emitLines(worldPt, worldNorm, 6);
+    }
+  }
 }
 
-function проверитьЛистьяНаМодели(entry: LoadedEntry, targetMesh?: THREE.Object3D): boolean {
+function реакцияЛистьевНаКисть(
+  entry: LoadedEntry,
+  localPoint: THREE.Vector3,
+  pushDirLocal: THREE.Vector3,
+  speedFactor: number,
+): boolean {
+  let nudged = false;
+  const dirLen = Math.hypot(pushDirLocal.x, pushDirLocal.z);
+  const hasDir = dirLen > 1e-4;
+  for (const leaf of entry.leaves) {
+    if (leaf.removed) continue;
+    const hitRadius = 0.22 + leaf.baseScale * 0.52;
+    const dist = leaf.pivot.position.distanceTo(localPoint);
+    if (dist > hitRadius) continue;
+    const falloff = 1 - (dist / hitRadius) * 0.55;
+    if (leaf.detached) {
+      if (hasDir) {
+        const pushSpeed = (0.42 + speedFactor * 0.35) * falloff;
+        leaf.flyVel.x += (pushDirLocal.x / dirLen) * pushSpeed;
+        leaf.flyVel.z += (pushDirLocal.z / dirLen) * pushSpeed;
+        const speedHoriz = Math.hypot(leaf.flyVel.x, leaf.flyVel.z);
+        if (speedHoriz > 0.95) {
+          leaf.flyVel.x = (leaf.flyVel.x / speedHoriz) * 0.95;
+          leaf.flyVel.z = (leaf.flyVel.z / speedHoriz) * 0.95;
+        }
+        leaf.flyVel.y = Math.max(leaf.flyVel.y, 0.04);
+        leaf.flyRotVel.y = Math.max(-2.2, Math.min(2.2, leaf.flyRotVel.y + (Math.random() - 0.5) * 1.1));
+        leaf.flying = true;
+        leaf.onSurface = false;
+        nudged = true;
+      }
+      continue;
+    }
+    leaf.flutter = Math.min(1, leaf.flutter + 0.42 * falloff);
+    leaf.flutterVel += 2.8 * (0.5 + speedFactor) * falloff;
+    leaf.peelAccum += 0.24 * (0.55 + speedFactor) * falloff;
+    if (hasDir) {
+      leaf.flutterDir.set(pushDirLocal.x / dirLen, pushDirLocal.z / dirLen);
+    }
+    nudged = true;
+  }
+  return nudged;
+}
+
+function проверитьЛистьяНаМодели(
+  entry: LoadedEntry,
+  targetMesh?: THREE.Object3D,
+  pushDirLocal?: THREE.Vector3,
+  emitLines?: ВспышкаЛинийИзлучатель['current'],
+): boolean {
   let peeled = false;
   for (const leaf of entry.leaves) {
-    if (leaf.removed || (targetMesh && leaf.meshObject !== targetMesh)) continue;
+    if (leaf.detached || leaf.removed || (targetMesh && leaf.meshObject !== targetMesh)) continue;
     const canvas = leaf.meshObject.userData.cleanCanvas as HTMLCanvasElement | undefined;
     const context = leaf.meshObject.userData.cleanContext as CanvasRenderingContext2D | undefined;
     if (!canvas || !context) continue;
@@ -814,8 +928,8 @@ function проверитьЛистьяНаМодели(entry: LoadedEntry, targ
       const py = Math.max(0, Math.min(canvas.height - 1, Math.floor((1 - v) * canvas.height)));
       return context.getImageData(px, py, 1, 1).data[0];
     };
-    if (проверитьОчисткуПодЛистом(readAlpha, leaf.cleanUv.x, leaf.cleanUv.y)) {
-      отцепитьЛист(entry, leaf);
+    if (leaf.peelAccum >= 1 || проверитьОчисткуПодЛистом(readAlpha, leaf.cleanUv.x, leaf.cleanUv.y)) {
+      отцепитьЛист(entry, leaf, false, pushDirLocal, emitLines);
       peeled = true;
     }
   }
@@ -935,6 +1049,8 @@ function СценаМоделей({ настройки, onProgress, emitter, lin
   const reducedMotionQuery = useMemo(() => window.matchMedia('(prefers-reduced-motion: reduce)'), []);
   const unprojectVec = useMemo(() => new THREE.Vector3(), []);
   const arcVec = useMemo(() => new THREE.Vector3(), []);
+  const leafDownVec = useMemo(() => new THREE.Vector3(0, -1, 0), []);
+  const leafColliderRay = useMemo(() => new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0), 0, 0.72), []);
   const slotTiltEuler = useMemo(() => new THREE.Euler(0, 0, 0, 'YXZ'), []);
   const slotTiltQuat = useMemo(() => new THREE.Quaternion(), []);
   const targetQuat = useMemo(() => new THREE.Quaternion(), []);
@@ -1102,7 +1218,7 @@ function СценаМоделей({ настройки, onProgress, emitter, lin
     установитьЗавершение(activeEntry.materials, настройки.завершено);
     if (настройки.завершено) {
       activeEntry.leaves.forEach((leaf) => {
-        if (!leaf.removed) отцепитьЛист(activeEntry, leaf, true);
+        if (!leaf.removed) отцепитьЛист(activeEntry, leaf, true, undefined, undefined, true);
       });
     }
     if (настройки.завершено && !completedModels.current.has(настройки.модель.id)) {
@@ -1141,13 +1257,21 @@ function СценаМоделей({ настройки, onProgress, emitter, lin
           latest.current.onMushroomsChange(entry.id, entry.mushrooms.length, entry.mushrooms.length);
         }
         entry.leaves.forEach((leaf) => {
+          leaf.detached = false;
           leaf.removed = false;
           leaf.flying = false;
-          leaf.flyLife = 0;
+          leaf.flyElapsed = 0;
+          leaf.fadeLeft = LEAF_FADE_DURATION;
+          leaf.clearedBody = false;
+          leaf.onSurface = true;
+          leaf.flutter = 0;
+          leaf.flutterVel = 0;
+          leaf.peelAccum = 0;
           leaf.pivot.position.copy(leaf.basePos);
           leaf.pivot.quaternion.copy(leaf.baseQuat);
           leaf.leafHolder.rotation.set(0, leaf.baseSpin, 0);
           leaf.leafHolder.scale.setScalar(leaf.baseScale);
+          leaf.materials.forEach((mat) => { mat.opacity = 1; mat.depthWrite = true; });
           leaf.pivot.visible = true;
         });
         установитьЗавершение(entry.materials, false);
@@ -1307,20 +1431,75 @@ function СценаМоделей({ настройки, onProgress, emitter, lin
         }
       }
       for (const leaf of entry.leaves) {
+        if (!leaf.detached && !leaf.removed && (leaf.flutter !== 0 || leaf.flutterVel !== 0)) {
+          const spring = обновитьПружинуЛиста(leaf.flutter, leaf.flutterVel, delta);
+          leaf.flutter = spring.flutter;
+          leaf.flutterVel = spring.vel;
+          leaf.leafHolder.rotation.x = leaf.flutter * 0.42 * leaf.flutterDir.y;
+          leaf.leafHolder.rotation.z = -leaf.flutter * 0.42 * leaf.flutterDir.x;
+          leaf.leafHolder.rotation.y = leaf.baseSpin + leaf.flutter * 0.16;
+          leaf.pivot.position.copy(leaf.basePos).addScaledVector(leaf.localNormal, Math.max(0, leaf.flutter) * 0.036);
+          if (spring.active) needsMore = true;
+        }
         if (!leaf.flying) continue;
+        leaf.flyElapsed += delta;
+
+        arcVec.copy(leaf.pivot.position);
+        arcVec.y += 0.06;
+        entry.wrapper.localToWorld(arcVec);
+        leafColliderRay.set(arcVec, leafDownVec);
+        const surfaceHit = leafColliderRay.intersectObject(entry.root, true)[0];
+        const hasBodyBelow = Boolean(surfaceHit && leaf.pivot.position.y > -0.32);
+        if (!hasBodyBelow && !leaf.clearedBody) {
+          leaf.clearedBody = true;
+          leaf.onSurface = false;
+          if (!leaf.removed) {
+            leaf.removed = true;
+            сохранитьЛистьяМодели(
+              entry.id,
+              1,
+              entry.leaves.filter((item) => item.removed).map((item) => item.id),
+            );
+          }
+        }
+
+        if (!leaf.clearedBody && leaf.flyVel.y <= 0 && surfaceHit && surfaceHit.face && surfaceHit.distance <= 0.095) {
+          unprojectVec.copy(surfaceHit.face.normal).transformDirection(surfaceHit.object.matrixWorld).normalize();
+          if (unprojectVec.y > 0.25) {
+            arcVec.copy(surfaceHit.point);
+            entry.wrapper.worldToLocal(arcVec);
+            if (leaf.pivot.position.y <= arcVec.y + 0.018) {
+              leaf.pivot.position.y = arcVec.y + 0.018;
+              leaf.flyVel.y = 0;
+              leaf.onSurface = true;
+            }
+          }
+        } else if (hasBodyBelow && (!surfaceHit || surfaceHit.distance > 0.1)) {
+          leaf.onSurface = false;
+        }
+
         const step = шагПолётаЛиста(
           leaf.pivot.position,
           leaf.flyVel,
           leaf.leafHolder.rotation,
           leaf.flyRotVel,
-          leaf.flyLife,
+          leaf.fadeLeft,
+          leaf.clearedBody,
+          leaf.onSurface,
+          leaf.flyElapsed,
+          leaf.phase,
           delta,
         );
-        leaf.flyLife = step.life;
-        leaf.leafHolder.scale.setScalar(leaf.baseScale * step.scaleFactor);
+        leaf.fadeLeft = step.fadeLeft;
+        leaf.materials.forEach((mat) => {
+          mat.opacity = step.opacity;
+          mat.depthWrite = step.opacity > 0.96;
+        });
         if (step.done) {
           leaf.flying = false;
           leaf.pivot.visible = false;
+        } else if (step.resting) {
+          leaf.flying = false;
         } else {
           needsMore = true;
         }
@@ -1443,6 +1622,10 @@ function СценаМоделей({ настройки, onProgress, emitter, lin
       const speedFactor = initial ? 0.75 : Math.min(1.3, distance / Math.max(spacing, 0.01));
       soundEngine.playScrub(latest.current.грязь, speedFactor, isCleanSpot);
 
+      const localHit = entry.wrapper.worldToLocal(worldPoint.clone());
+      const pushDirLocal = previous ? localHit.clone().sub(entry.wrapper.worldToLocal(previous.clone())) : new THREE.Vector3();
+      реакцияЛистьевНаКисть(entry, localHit, pushDirLocal, speedFactor);
+
       const usesAtlas = Boolean(hit.object.userData.cleanUsesAtlas);
       const sameRegion = lastUv.current && (usesAtlas
         ? Math.floor(lastUv.current.x * 3) === Math.floor(cleanUv.x * 3) && Math.floor(lastUv.current.y * 2) === Math.floor(cleanUv.y * 2)
@@ -1466,7 +1649,7 @@ function СценаМоделей({ настройки, onProgress, emitter, lin
       }
       lastMesh.current = hit.object;
       (hit.object.userData.cleanMask as THREE.Texture).needsUpdate = true;
-      проверитьЛистьяНаМодели(entry, hit.object);
+      проверитьЛистьяНаМодели(entry, hit.object, pushDirLocal, lineBurstEmitter.current);
       invalidate();
       if (now - lastProgressUpdate > 120) syncProbeProgress();
     };

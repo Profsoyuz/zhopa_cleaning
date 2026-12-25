@@ -15,7 +15,8 @@ export const CAMERA_LEAF_SPOTS: readonly LeafSpot[] = [
   { id: 'leaf-lens-side', rayOrigin: [-1.4, 0.36, 0.95], rayDir: [1, -0.25, 0], scale: 0.40, spin: 0.25 },
 ];
 
-export const LEAF_FLY_DURATION = 0.78;
+export const LEAF_FLY_DURATION = 2.8;
+export const LEAF_FADE_DURATION = 0.65;
 export const LEAF_CLEAN_THRESHOLD = 0.38;
 
 /** Checks cleanliness in a 5-point UV patch; returns true once the slime beneath a leaf is scrubbed enough. */
@@ -35,27 +36,79 @@ export function проверитьОчисткуПодЛистом(
   return sum / (5 * 255) >= threshold;
 }
 
-/** Advances one frame of the detached leaf fluttering off the camera. */
+/** Damped leaf curl/flutter spring when brushed by the sponge before detachment. */
+export function обновитьПружинуЛиста(flutter: number, vel: number, delta: number): { flutter: number; vel: number; active: boolean } {
+  const dt = Math.max(0, Math.min(delta, 0.05));
+  const stiffness = 210;
+  const damping = 12;
+  const nextVel = (vel - stiffness * flutter * dt) * Math.exp(-damping * dt);
+  const nextFlutter = flutter + nextVel * dt;
+  if (Math.abs(nextFlutter) < 0.004 && Math.abs(nextVel) < 0.02) {
+    return { flutter: 0, vel: 0, active: false };
+  }
+  return { flutter: nextFlutter, vel: nextVel, active: true };
+}
+
+/** Advances one frame of a detached leaf sliding on the camera or falling freely off the edge. */
 export function шагПолётаЛиста(
   pos: { x: number; y: number; z: number },
   vel: { x: number; y: number; z: number },
   rot: { x: number; y: number; z: number },
   rotVel: { x: number; y: number; z: number },
-  life: number,
+  fadeLeft: number,
+  clearedBody: boolean,
+  onSurface: boolean,
+  elapsed: number,
+  phase: number,
   delta: number,
-): { life: number; scaleFactor: number; done: boolean } {
+): { fadeLeft: number; opacity: number; resting: boolean; done: boolean } {
   const dt = Math.max(0, Math.min(delta, 0.05));
-  const nextLife = Math.max(0, life - dt);
-  vel.y -= 1.35 * dt;
-  const drag = Math.exp(-2.2 * dt);
-  vel.x *= drag;
-  vel.z *= drag;
-  pos.x += vel.x * dt;
+  if (!clearedBody) {
+    if (!onSurface) vel.y -= 1.25 * dt;
+    const drag = Math.exp(-(onSurface ? 3.4 : 1.6) * dt);
+    vel.x *= drag;
+    vel.z *= drag;
+    pos.x += vel.x * dt;
+    pos.y += vel.y * dt;
+    pos.z += vel.z * dt;
+    rot.x += rotVel.x * dt;
+    rot.y += rotVel.y * dt;
+    rot.z += rotVel.z * dt;
+    if (onSurface) {
+      const settle = Math.exp(-5.5 * dt);
+      rotVel.x *= drag;
+      rotVel.y *= drag;
+      rotVel.z *= drag;
+      rot.x *= settle;
+      rot.z *= settle;
+      if (
+        Math.hypot(vel.x, vel.z) < 0.02 &&
+        Math.abs(vel.y) < 0.02 &&
+        Math.abs(rot.x) < 0.015 &&
+        Math.abs(rot.z) < 0.015
+      ) {
+        vel.x = vel.y = vel.z = 0;
+        rotVel.x = rotVel.y = rotVel.z = 0;
+        rot.x = rot.z = 0;
+        return { fadeLeft, opacity: 1, resting: true, done: false };
+      }
+    }
+    return { fadeLeft, opacity: 1, resting: false, done: false };
+  }
+
+  vel.y -= 1.15 * dt;
+  const airDrag = Math.exp(-1.9 * dt);
+  vel.x *= airDrag;
+  vel.z *= airDrag;
+  const sway = Math.cos(elapsed * 7.5 + phase) * 0.38;
+  pos.x += (vel.x + sway * 0.32) * dt;
   pos.y += vel.y * dt;
-  pos.z += vel.z * dt;
+  pos.z += (vel.z - sway * 0.24) * dt;
   rot.x += rotVel.x * dt;
   rot.y += rotVel.y * dt;
-  rot.z += rotVel.z * dt;
-  const scaleFactor = nextLife > 0.34 ? 1 : Math.max(0, nextLife / 0.34);
-  return { life: nextLife, scaleFactor, done: nextLife <= 0 };
+  rot.z += (rotVel.z + sway * 1.4) * dt;
+
+  const nextFade = Math.max(0, fadeLeft - dt);
+  const opacity = Math.max(0, Math.min(1, nextFade / LEAF_FADE_DURATION));
+  return { fadeLeft: nextFade, opacity, resting: false, done: nextFade <= 0 };
 }
